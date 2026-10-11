@@ -1,0 +1,14 @@
+node_modules
+.next
+out
+build
+dist
+*.log
+.env*
+!.env.example
+prisma/*.db
+prisma/*.db-journal
+.DS_Store
+coverage
+*.tsbuildinfo
+.commandcode/
