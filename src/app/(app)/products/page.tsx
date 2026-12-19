@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, ApiClientError } from "@/lib/client";
 import { useList, useOptions } from "@/lib/hooks";
 import { toCents, formatCents } from "@/lib/money";
@@ -8,7 +8,7 @@ import { UNITS } from "@/lib/constants";
 import { Badge, Button, Card, ConfirmDialog, Field, Input, Modal, PageHeader, Pagination, Select, Textarea } from "@/components/ui";
 import { DataTable, SearchInput, Toolbar, type Column } from "@/components/data";
 import { useToast } from "@/components/Toast";
-import { Plus, Pencil, Trash2, X } from "lucide-react";
+import { Plus, Pencil, Trash2, X, ImagePlus } from "lucide-react";
 
 interface VariantRow {
   id?: string;
@@ -24,12 +24,14 @@ interface ProductRow {
   id: string;
   name: string;
   sku: string;
+  imageUrl: string | null;
   barcode: string | null;
   price: number;
   cost: number;
   unit: string;
   isActive: boolean;
   lowStockAlert: number;
+  inventoryVisible?: boolean;
   category: { id: string; name: string } | null;
   taxRate: { id: string; name: string; rate: number } | null;
   variants: { id: string; sku: string; inventory: { quantity: number }[] }[];
@@ -44,6 +46,7 @@ const emptyForm = {
   name: "",
   sku: "",
   barcode: "",
+  imageUrl: "",
   description: "",
   categoryId: "",
   taxRateId: "",
@@ -79,10 +82,24 @@ export default function ProductsPage() {
   const [saving, setSaving] = useState(false);
   const [confirm, setConfirm] = useState<ProductRow | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [selectedImage, setSelectedImage] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
+
+  useEffect(() => {
+    if (!selectedImage) {
+      setImagePreview(null);
+      return;
+    }
+    const preview = URL.createObjectURL(selectedImage);
+    setImagePreview(preview);
+    return () => URL.revokeObjectURL(preview);
+  }, [selectedImage]);
 
   function openCreate() {
     setEditing(null);
     setForm({ ...emptyForm, variants: [emptyVariant()] });
+    setSelectedImage(null);
     setFormError(null);
     setOpen(true);
   }
@@ -91,7 +108,7 @@ export default function ProductsPage() {
     setFormError(null);
     try {
       const detail = await api.get<{
-        name: string; sku: string; barcode: string | null; description: string | null;
+        name: string; sku: string; barcode: string | null; imageUrl: string | null; description: string | null;
         categoryId: string | null; taxRateId: string | null; unit: string;
         price: number; cost: number; lowStockAlert: number; trackInventory: boolean; isActive: boolean;
         variants: { id: string; name: string; sku: string; barcode: string | null; price: number; cost: number; isActive: boolean }[];
@@ -101,6 +118,7 @@ export default function ProductsPage() {
         name: detail.name,
         sku: detail.sku,
         barcode: detail.barcode ?? "",
+        imageUrl: detail.imageUrl ?? "",
         description: detail.description ?? "",
         categoryId: detail.categoryId ?? "",
         taxRateId: detail.taxRateId ?? "",
@@ -120,6 +138,7 @@ export default function ProductsPage() {
           isActive: variant.isActive,
         })),
       });
+      setSelectedImage(null);
       setOpen(true);
     } catch (err) {
       toast(err instanceof ApiClientError ? err.message : "Failed to load product", "error");
@@ -145,10 +164,19 @@ export default function ProductsPage() {
     }
     setSaving(true);
     try {
+      let imageUrl = form.imageUrl || null;
+      if (selectedImage) {
+        setUploadingImage(true);
+        const imageData = new FormData();
+        imageData.append("image", selectedImage);
+        const uploaded = await api.upload<{ imageUrl: string }>("/api/products/image", imageData);
+        imageUrl = uploaded.imageUrl;
+      }
       const payload = {
         name: form.name,
         sku: form.sku,
         barcode: form.barcode || null,
+        imageUrl,
         description: form.description || null,
         categoryId: form.categoryId || null,
         taxRateId: form.taxRateId || null,
@@ -178,6 +206,7 @@ export default function ProductsPage() {
       setFormError(message);
       toast(message, "error");
     } finally {
+      setUploadingImage(false);
       setSaving(false);
     }
   }
@@ -196,14 +225,20 @@ export default function ProductsPage() {
   }
 
   const columns: Column<ProductRow>[] = [
-    { key: "name", header: "Product", render: (row) => <div><p className="font-medium">{row.name}</p><p className="text-xs text-slate-400">{row.sku}</p></div> },
+    { key: "name", header: "Product", render: (row) => <div className="flex items-center gap-3">{row.imageUrl ? <img src={row.imageUrl} alt="" className="h-10 w-10 rounded-lg bg-slate-100 object-contain" loading="lazy" /> : <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-400"><ImagePlus className="h-4 w-4" /></span>}<span><span className="block font-medium">{row.name}</span><span className="text-xs text-slate-400">{row.sku}</span></span></div> },
     { key: "category", header: "Category", render: (row) => row.category?.name ?? "—" },
     { key: "price", header: "Price", render: (row) => formatCents(row.price) },
     { key: "cost", header: "Cost", render: (row) => formatCents(row.cost) },
     {
       key: "stock",
       header: "Stock",
-      render: (row) => row.variants.reduce((sum, v) => sum + v.inventory.reduce((s, i) => s + i.quantity, 0), 0),
+      render: (row) => row.inventoryVisible === false
+        ? "—"
+        : row.variants.reduce(
+            (sum, variant) =>
+              sum + variant.inventory.reduce((subtotal, item) => subtotal + item.quantity, 0),
+            0,
+          ),
     },
     { key: "tax", header: "Tax", render: (row) => (row.taxRate ? `${row.taxRate.rate}%` : "—") },
     { key: "isActive", header: "Status", render: (row) => <Badge tone={row.isActive ? "green" : "gray"}>{row.isActive ? "Active" : "Inactive"}</Badge> },
@@ -252,7 +287,7 @@ export default function ProductsPage() {
         footer={
           <>
             <Button variant="secondary" onClick={() => setOpen(false)} disabled={saving}>Cancel</Button>
-            <Button onClick={save} loading={saving}>Save</Button>
+            <Button onClick={save} loading={saving || uploadingImage}>Save</Button>
           </>
         }
       >
@@ -261,7 +296,51 @@ export default function ProductsPage() {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="Name" required><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
             <Field label="Base SKU" required><Input value={form.sku} onChange={(e) => setForm({ ...form, sku: e.target.value })} /></Field>
-            <Field label="Barcode"><Input value={form.barcode} onChange={(e) => setForm({ ...form, barcode: e.target.value })} /></Field>
+            <Field label="Product barcode" hint="Used when scanning this product in the POS. Use variant barcodes when each variant has its own code.">
+              <Input value={form.barcode} onChange={(e) => setForm({ ...form, barcode: e.target.value })} />
+            </Field>
+            <Field label="Product image" hint="JPEG, PNG, or WebP · up to 5 MB">
+              <div className="flex items-center gap-3">
+                {(imagePreview || form.imageUrl) ? (
+                  <img src={imagePreview ?? form.imageUrl} alt={`${form.name || "Product"} preview`} className="h-16 w-16 rounded-lg border border-slate-200 bg-slate-50 object-contain" />
+                ) : (
+                  <span className="flex h-16 w-16 items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50 text-slate-400"><ImagePlus className="h-5 w-5" /></span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    aria-label="Choose product image"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0] ?? null;
+                      if (!file) return;
+                      if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+                        setFormError("Choose a JPEG, PNG, or WebP image");
+                        event.target.value = "";
+                        return;
+                      }
+                      if (file.size > 5 * 1024 * 1024) {
+                        setFormError("Image must be smaller than 5 MB");
+                        event.target.value = "";
+                        return;
+                      }
+                      setFormError(null);
+                      setSelectedImage(file);
+                    }}
+                    className="block w-full text-xs text-slate-500 file:mr-3 file:rounded-lg file:border-0 file:bg-brand-50 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-brand-700 hover:file:bg-brand-100"
+                  />
+                  {(form.imageUrl || selectedImage) && (
+                    <button
+                      type="button"
+                      onClick={() => { setSelectedImage(null); setForm({ ...form, imageUrl: "" }); }}
+                      className="mt-1 text-xs font-medium text-red-600 hover:underline"
+                    >
+                      Remove image
+                    </button>
+                  )}
+                </div>
+              </div>
+            </Field>
             <Field label="Unit">
               <Select value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })}>
                 {UNITS.map((unit) => <option key={unit} value={unit}>{unit}</option>)}
@@ -309,7 +388,7 @@ export default function ProductsPage() {
                 <div key={index} className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 p-2 sm:grid-cols-6">
                   <Input placeholder="Name" value={variant.name} onChange={(e) => updateVariant(index, { name: e.target.value })} />
                   <Input placeholder="SKU" value={variant.sku} onChange={(e) => updateVariant(index, { sku: e.target.value })} />
-                  <Input placeholder="Barcode" value={variant.barcode} onChange={(e) => updateVariant(index, { barcode: e.target.value })} />
+                  <Input placeholder="Variant barcode" aria-label={`Barcode for variant ${index + 1}`} value={variant.barcode} onChange={(e) => updateVariant(index, { barcode: e.target.value })} />
                   <Input placeholder="Price" value={variant.price} onChange={(e) => updateVariant(index, { price: e.target.value })} inputMode="decimal" />
                   <Input placeholder="Cost" value={variant.cost} onChange={(e) => updateVariant(index, { cost: e.target.value })} inputMode="decimal" />
                   <div className="flex items-center justify-end">

@@ -7,7 +7,7 @@ import { Badge, Button, Card, CardHeader, Field, Input, Modal, PageHeader, Pagin
 import { DataTable, SearchInput, Toolbar, type Column } from "@/components/data";
 import { useToast } from "@/components/Toast";
 import { formatDateTime } from "@/lib/format";
-import { SlidersHorizontal } from "lucide-react";
+import { Printer, SlidersHorizontal } from "lucide-react";
 
 interface InventoryRow {
   id: string;
@@ -73,6 +73,31 @@ export default function InventoryPage() {
     }
   }
 
+  async function printLabel(row: InventoryRow) {
+    try {
+      const label = await api.get<{
+        productName: string;
+        variantName: string;
+        sku: string;
+        barcode: string | null;
+        price: number;
+        quantity: number;
+      }>(`/api/inventory/labels?variantId=${encodeURIComponent(row.variant.id)}&branchId=${encodeURIComponent(row.branch.id)}&quantity=1`);
+      const printable = window.open("", "_blank", "noopener,noreferrer");
+      if (!printable) {
+        toast("Allow pop-ups to print barcode labels", "error");
+        return;
+      }
+      const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) =>
+        ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[char]!,
+      );
+      printable.document.write(`<!doctype html><html><head><title>Barcode Label</title><style>@page{size:58mm 40mm;margin:2mm}body{font-family:Arial,sans-serif;text-align:center;margin:0}.label{width:54mm;height:36mm;border:1px dashed #999;padding:2mm;box-sizing:border-box}.name{font-size:11px;font-weight:bold}.code{font-family:monospace;font-size:14px;letter-spacing:1px}.price{font-size:12px}</style></head><body><div class="label"><div class="name">${escapeHtml(label.productName)}</div><div>${escapeHtml(label.variantName)}</div><div class="code">${escapeHtml(label.barcode || label.sku)}</div><div class="price">$${(label.price / 100).toFixed(2)}</div></div><script>window.onload=()=>window.print()<\\/script></body></html>`);
+      printable.document.close();
+    } catch (err) {
+      toast(err instanceof ApiClientError ? err.message : "Could not prepare barcode label", "error");
+    }
+  }
+
   const columns: Column<InventoryRow>[] = [
     {
       key: "product",
@@ -103,9 +128,14 @@ export default function InventoryPage() {
       header: "",
       className: "text-right",
       render: (row) => (
-        <Button size="sm" variant="secondary" onClick={() => setAdjusting(row)}>
-          <SlidersHorizontal className="h-4 w-4" /> Adjust
-        </Button>
+        <div className="flex justify-end gap-2">
+          <Button size="sm" variant="secondary" onClick={() => void printLabel(row)}>
+            <Printer className="h-4 w-4" /> Label
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => setAdjusting(row)}>
+            <SlidersHorizontal className="h-4 w-4" /> Adjust
+          </Button>
+        </div>
       ),
     },
   ];

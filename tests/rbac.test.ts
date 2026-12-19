@@ -5,6 +5,7 @@ import {
   canAccessAllBranches,
   hasPermission,
 } from "@/lib/rbac";
+import { ApiError, resolveBranchId } from "@/lib/api";
 
 describe("hasPermission", () => {
   it("grants when the permission is present", () => {
@@ -40,6 +41,8 @@ describe("role presets", () => {
   it("does not give Cashier destructive permissions", () => {
     const cashier = ROLE_PRESETS.find((preset) => preset.name === "Cashier")!;
     expect(cashier.permissions).toContain("pos.access");
+    expect(cashier.permissions).toContain("orders.view");
+    expect(cashier.permissions).toContain("orders.update");
     expect(cashier.permissions).not.toContain("products.delete");
     expect(cashier.permissions).not.toContain("users.create");
     expect(cashier.permissions).not.toContain("roles.update");
@@ -54,6 +57,32 @@ describe("role presets", () => {
 });
 
 describe("branch access", () => {
+  const cashier = {
+    id: "cashier-1",
+    name: "Cashier",
+    email: "cashier@example.invalid",
+    roleId: "cashier-role",
+    roleName: "Cashier",
+    permissions: ["sales.view"],
+    branchId: "branch-1",
+  };
+
+  it("fails closed when a scoped user has no branch assignment", () => {
+    expect(() => resolveBranchId({ ...cashier, branchId: null }, null)).toThrow(ApiError);
+  });
+
+  it("rejects a requested branch outside a scoped user's assignment", () => {
+    expect(() => resolveBranchId(cashier, "branch-2")).toThrow(ApiError);
+  });
+
+  it("ignores a stale active branch outside a scoped user's assignment", () => {
+    expect(resolveBranchId({ ...cashier, activeBranchId: "branch-2" }, null)).toBe("branch-1");
+  });
+
+  it("allows a branch administrator without an assignment to use global scope", () => {
+    expect(resolveBranchId({ ...cashier, permissions: ["branches.update"], branchId: null }, null)).toBeNull();
+  });
+
   it("allows cross-branch for branch administrators", () => {
     expect(canAccessAllBranches(["branches.update"])).toBe(true);
     expect(canAccessAllBranches(["branches.create"])).toBe(true);

@@ -12,12 +12,13 @@ interface Receipt {
   reference: string;
   date: string;
   status: string;
-  branch: { name: string; address: string | null; phone: string | null };
+  branch: { name: string; address: string | null; phone: string | null; logoUrl: string | null };
   cashier: string;
   customer: { name: string; phone: string | null; email: string | null } | null;
   items: { name: string; sku: string; quantity: number; unitPrice: number; discount: number; taxAmount: number; lineTotal: number }[];
   payments: { method: string; amount: number; reference: string | null }[];
-  totals: { subtotal: number; discountTotal: number; taxTotal: number; total: number; paidTotal: number; changeDue: number };
+  totals: { subtotal: number; discountTotal: number; taxTotal: number; total: number; paidTotal: number; changeDue: number; balanceDue: number };
+  creditDueAt: string | null;
 }
 
 export default function ReceiptPage({ params }: { params: Promise<{ id: string }> }) {
@@ -37,8 +38,11 @@ export default function ReceiptPage({ params }: { params: Promise<{ id: string }
         <Button size="sm" onClick={() => window.print()}><Printer className="h-4 w-4" /> Print</Button>
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-white p-6 font-mono text-xs text-slate-800">
+      <div className="thermal-receipt rounded-xl border border-slate-200 bg-white p-6 font-mono text-xs text-slate-800">
         <div className="text-center">
+          {data.branch.logoUrl && (
+            <img src={data.branch.logoUrl} alt={`${data.branch.name} logo`} className="mx-auto mb-2 max-h-20 max-w-[58mm] object-contain" />
+          )}
           <p className="text-base font-bold">{data.branch.name}</p>
           {data.branch.address && <p>{data.branch.address}</p>}
           {data.branch.phone && <p>{data.branch.phone}</p>}
@@ -95,7 +99,14 @@ export default function ReceiptPage({ params }: { params: Promise<{ id: string }
             <div key={index} className="flex justify-between"><span>{payment.method}</span><span>{formatCents(payment.amount)}</span></div>
           ))}
           <div className="flex justify-between"><span>Paid</span><span>{formatCents(data.totals.paidTotal)}</span></div>
-          <div className="flex justify-between"><span>Change</span><span>{formatCents(data.totals.changeDue)}</span></div>
+          {data.totals.balanceDue > 0 ? (
+            <>
+              <div className="flex justify-between font-bold"><span>BALANCE DUE</span><span>{formatCents(data.totals.balanceDue)}</span></div>
+              {data.creditDueAt && <div className="flex justify-between"><span>Due date</span><span>{formatDateTime(data.creditDueAt)}</span></div>}
+            </>
+          ) : (
+            <div className="flex justify-between"><span>Change</span><span>{formatCents(data.totals.changeDue)}</span></div>
+          )}
         </div>
 
         <div className="my-3 border-t border-dashed border-slate-400" />

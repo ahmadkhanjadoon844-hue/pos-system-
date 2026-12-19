@@ -1,14 +1,15 @@
 import prisma from "@/lib/db";
 import { saleCompleteSchema } from "@/lib/validation";
-import { ApiError, handleError, ok, parseJson, requestMeta, withAuth } from "@/lib/api";
+import { ApiError, handleError, ok, parseJson, requestMeta, resolveBranchId, withAuth } from "@/lib/api";
 import { writeAuditLog } from "@/lib/audit";
 import { computeChange, sumPayments } from "@/lib/pos";
 import { SALE_STATUS, STOCK_MOVEMENT_TYPE } from "@/lib/constants";
 
-export const GET = withAuth("sales.view", async (_req, ctx) => {
+export const GET = withAuth("sales.view", async (req, ctx) => {
   try {
-    const sale = await prisma.sale.findUnique({
-      where: { id: ctx.params.id },
+    const branchId = resolveBranchId(ctx.user, req.nextUrl.searchParams.get("branchId"));
+    const sale = await prisma.sale.findFirst({
+      where: { id: ctx.params.id, ...(branchId ? { branchId } : {}) },
       include: {
         customer: true,
         branch: true,
@@ -33,27 +34,40 @@ export const GET = withAuth("sales.view", async (_req, ctx) => {
 /** Complete a held sale: validates payment, deducts stock and records movements. */
 export const PATCH = withAuth("sales.create", async (req, ctx) => {
   const input = await parseJson(req, saleCompleteSchema);
-  const sale = await prisma.sale.findUnique({
-    where: { id: ctx.params.id },
-    include: { items: true },
-  });
-  if (!sale) throw new ApiError(404, "Sale not found");
-  if (sale.status !== SALE_STATUS.HELD) {
-    throw new ApiError(409, "Only held sales can be completed");
-  }
-
+  const branchId = resolveBranchId(ctx.user, req.nextUrl.searchParams.get("branchId"));
   const paidTotal = sumPayments(input.payments);
-  if (paidTotal < sale.total) throw new ApiError(400, "Payment does not cover the total amount");
-  const changeDue = computeChange(paidTotal, sale.total);
-
-  const variantIds = Array.from(new Set(sale.items.map((item) => item.variantId)));
-  const variants = await prisma.productVariant.findMany({
-    where: { id: { in: variantIds } },
-    include: { product: { select: { trackInventory: true, name: true } } },
-  });
-  const trackById = new Map(variants.map((v) => [v.id, v.product.trackInventory]));
 
   const updated = await prisma.$transaction(async (tx) => {
+    const sale = await tx.sale.findFirst({
+      where: { id: ctx.params.id, ...(branchId ? { branchId } : {}) },
+      include: { items: true },
+    });
+    if (!sale) throw new ApiError(404, "Sale not found");
+    if (sale.status !== SALE_STATUS.HELD) {
+      throw new ApiError(409, "Only held sales can be completed");
+    }
+    if (paidTotal < sale.total) throw new ApiError(400, "Payment does not cover the total amount");
+    const changeDue = computeChange(paidTotal, sale.total);
+    const claimed = await tx.sale.updateMany({
+      where: {
+        id: sale.id,
+        status: SALE_STATUS.HELD,
+        ...(branchId ? { branchId } : {}),
+      },
+      data: { status: SALE_STATUS.COMPLETED },
+    });
+    if (claimed.count !== 1) throw new ApiError(409, "Held sale has already been completed");
+
+    const variantIds = Array.from(new Set(sale.items.map((item) => item.variantId)));
+    const variants = await tx.productVariant.findMany({
+      where: { id: { in: variantIds } },
+      include: { product: { select: { trackInventory: true, name: true } } },
+    });
+    if (variants.length !== variantIds.length) {
+      throw new ApiError(409, "A product in this held sale is no longer available");
+    }
+    const trackById = new Map(variants.map((variant) => [variant.id, variant.product.trackInventory]));
+
     for (const item of sale.items) {
       if (!trackById.get(item.variantId)) continue;
       const inventory = await tx.inventoryItem.findUnique({
@@ -87,6 +101,7 @@ export const PATCH = withAuth("sales.create", async (req, ctx) => {
       where: { id: sale.id },
       data: {
         status: SALE_STATUS.COMPLETED,
+        fulfillmentStatus: "PENDING",
         paidTotal,
         changeDue,
         notes: input.notes ?? sale.notes,
@@ -96,6 +111,9 @@ export const PATCH = withAuth("sales.create", async (req, ctx) => {
             amount: payment.amount,
             reference: payment.reference,
           })),
+        },
+        orderStatusHistory: {
+          create: { toStatus: "PENDING", userId: ctx.user.id },
         },
       },
       include: { items: true, payments: true, customer: true },
@@ -109,7 +127,7 @@ export const PATCH = withAuth("sales.create", async (req, ctx) => {
     action: "SALE",
     entity: "Sale",
     entityId: updated.id,
-    before: { status: sale.status },
+    before: { status: SALE_STATUS.HELD },
     after: { status: updated.status, total: updated.total },
     ...meta,
   });

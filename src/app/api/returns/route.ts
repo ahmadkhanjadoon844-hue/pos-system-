@@ -5,15 +5,25 @@ import { ApiError, created, getPagination, ok, paginated, parseJson, requestMeta
 import { writeAuditLog } from "@/lib/audit";
 import { SALE_STATUS, STOCK_MOVEMENT_TYPE } from "@/lib/constants";
 import { generateReference } from "@/lib/sequence";
+import { calculateReturnLineTotal, remainingReturnQuantity } from "@/lib/returns";
+import { creditAppliedToReturn, outstandingCreditBalance } from "@/lib/credit";
 
 export const GET = withAuth("returns.view", async (req: NextRequest, ctx) => {
   const sp = req.nextUrl.searchParams;
   const from = sp.get("from");
   const to = sp.get("to");
+  const q = sp.get("q")?.trim();
   const branchId = resolveBranchId(ctx.user, sp.get("branchId"), "branches.update");
 
   const where = {
     ...(branchId ? { branchId } : {}),
+    ...(q ? {
+      OR: [
+        { reference: { contains: q } },
+        { sale: { reference: { contains: q } } },
+        { sale: { customer: { name: { contains: q } } } },
+      ],
+    } : {}),
     ...(from || to
       ? {
           createdAt: {
@@ -45,58 +55,114 @@ export const GET = withAuth("returns.view", async (req: NextRequest, ctx) => {
 
 export const POST = withAuth("returns.create", async (req, ctx) => {
   const input = await parseJson(req, returnCreateSchema);
-
-  const sale = await prisma.sale.findUnique({
-    where: { id: input.saleId },
-    include: {
-      items: { include: { returnItems: true, variant: { include: { product: true } } } },
-    },
-  });
-  if (!sale) throw new ApiError(404, "Sale not found");
-  if (sale.status === SALE_STATUS.VOID) throw new ApiError(409, "Cannot return a voided sale");
-
-  // Validate quantities against previously returned amounts.
-  const refundLines: {
-    saleItemId: string;
-    variantId: string;
-    quantity: number;
-    unitPrice: number;
-    lineTotal: number;
-    restock: boolean;
-    trackInventory: boolean;
-  }[] = [];
-
-  for (const requested of input.items) {
-    const saleItem = sale.items.find((item) => item.id === requested.saleItemId);
-    if (!saleItem) throw new ApiError(400, "One or more sale items are invalid");
-
-    const alreadyReturned = saleItem.returnItems.reduce((sum, r) => sum + r.quantity, 0);
-    const remaining = saleItem.quantity - alreadyReturned;
-    if (requested.quantity > remaining) {
-      throw new ApiError(
-        400,
-        `Return quantity for "${saleItem.name}" exceeds the remaining returnable quantity (${remaining})`,
-      );
+  const reference = await generateReference("RET", "return");
+  const branchId = resolveBranchId(ctx.user, null, "branches.update");
+  const result = await prisma.$transaction(async (tx) => {
+    if (input.clientRequestId) {
+      const existing = await tx.return.findUnique({
+        where: { clientRequestId: input.clientRequestId },
+        include: { items: true, sale: { select: { reference: true } } },
+      });
+      if (existing) {
+        if (existing.userId !== ctx.user.id || (branchId && existing.branchId !== branchId)) {
+          throw new ApiError(409, "This return request has already been used");
+        }
+        const sameItems =
+          existing.items.length === input.items.length &&
+          input.items.every((requested) =>
+            existing.items.some(
+              (item) =>
+                item.saleItemId === requested.saleItemId &&
+                item.quantity === requested.quantity &&
+                item.restock === requested.restock,
+            ),
+          );
+        if (
+          existing.saleId !== input.saleId ||
+          existing.refundMethod !== input.refundMethod ||
+          existing.reason !== input.reason ||
+          !sameItems
+        ) {
+          throw new ApiError(409, "This return request key was already used for different details");
+        }
+        return { record: existing, duplicate: true };
+      }
     }
 
-    const effectiveUnit = Math.round(saleItem.lineTotal / saleItem.quantity);
-    const lineTotal = Math.round(effectiveUnit * requested.quantity);
-
-    refundLines.push({
-      saleItemId: saleItem.id,
-      variantId: saleItem.variantId,
-      quantity: requested.quantity,
-      unitPrice: effectiveUnit,
-      lineTotal,
-      restock: requested.restock,
-      trackInventory: saleItem.variant.product.trackInventory,
+    const sale = await tx.sale.findUnique({
+      where: { id: input.saleId },
+      include: {
+        returns: { where: { status: "COMPLETED" }, select: { total: true } },
+        items: { include: { returnItems: true, variant: { include: { product: true } } } },
+      },
     });
-  }
+    if (!sale) throw new ApiError(404, "Sale not found");
+    if (branchId && sale.branchId !== branchId) throw new ApiError(404, "Sale not found");
+    if (sale.status !== SALE_STATUS.COMPLETED && sale.status !== SALE_STATUS.PARTIALLY_REFUNDED) {
+      throw new ApiError(409, "Only completed sales can be returned");
+    }
 
-  const total = refundLines.reduce((sum, line) => sum + line.lineTotal, 0);
-  const reference = await generateReference("RET", "return");
+    const refundLines: {
+      saleItemId: string;
+      variantId: string;
+      quantity: number;
+      unitPrice: number;
+      lineTotal: number;
+      taxAmount: number;
+      restock: boolean;
+      trackInventory: boolean;
+    }[] = [];
 
-  const result = await prisma.$transaction(async (tx) => {
+    for (const requested of input.items) {
+      const saleItem = sale.items.find((item) => item.id === requested.saleItemId);
+      if (!saleItem) throw new ApiError(400, "One or more sale items are invalid");
+
+      const returnedQuantity = saleItem.returnItems.reduce((sum, item) => sum + item.quantity, 0);
+      const returnedTotal = saleItem.returnItems.reduce((sum, item) => sum + item.lineTotal, 0);
+      const returnedTax = saleItem.returnItems.reduce((sum, item) => sum + item.taxAmount, 0);
+      const remaining = remainingReturnQuantity(saleItem.quantity, returnedQuantity);
+      const quantityTolerance = Number.EPSILON * Math.max(1, Math.abs(saleItem.quantity)) * 4;
+      if (requested.quantity > remaining + quantityTolerance) {
+        throw new ApiError(
+          400,
+          `Return quantity for "${saleItem.name}" exceeds the remaining returnable quantity (${remaining})`,
+        );
+      }
+      const lineTotal = calculateReturnLineTotal({
+        originalTotal: saleItem.lineTotal,
+        originalQuantity: saleItem.quantity,
+        returnedTotal,
+        returnedQuantity,
+        quantity: requested.quantity,
+      });
+      const taxAmount = calculateReturnLineTotal({
+        originalTotal: saleItem.taxAmount,
+        originalQuantity: saleItem.quantity,
+        returnedTotal: returnedTax,
+        returnedQuantity,
+        quantity: requested.quantity,
+      });
+
+      refundLines.push({
+        saleItemId: saleItem.id,
+        variantId: saleItem.variantId,
+        quantity: requested.quantity,
+        unitPrice: Math.round(lineTotal / requested.quantity),
+        lineTotal,
+        taxAmount,
+        restock: requested.restock,
+        trackInventory: saleItem.variant.product.trackInventory,
+      });
+    }
+
+    const total = refundLines.reduce((sum, line) => sum + line.lineTotal, 0);
+    if (total <= 0) throw new ApiError(400, "Refund total must be greater than zero");
+    const previousReturns = sale.returns.reduce((sum, item) => sum + item.total, 0);
+    const outstandingBeforeReturn = sale.creditDueAt
+      ? outstandingCreditBalance(sale.total, sale.paidTotal, previousReturns)
+      : 0;
+    const creditApplied = creditAppliedToReturn(total, outstandingBeforeReturn);
+
     for (const line of refundLines) {
       if (!line.restock || !line.trackInventory) continue;
       const inventory = await tx.inventoryItem.findUnique({
@@ -130,11 +196,13 @@ export const POST = withAuth("returns.create", async (req, ctx) => {
     const createdReturn = await tx.return.create({
       data: {
         reference,
+        clientRequestId: input.clientRequestId,
         saleId: sale.id,
         branchId: sale.branchId,
         userId: ctx.user.id,
         reason: input.reason,
         total,
+        creditApplied,
         refundMethod: input.refundMethod,
         status: "COMPLETED",
         items: {
@@ -144,6 +212,7 @@ export const POST = withAuth("returns.create", async (req, ctx) => {
             quantity: line.quantity,
             unitPrice: line.unitPrice,
             lineTotal: line.lineTotal,
+            taxAmount: line.taxAmount,
             restock: line.restock,
           })),
         },
@@ -161,7 +230,9 @@ export const POST = withAuth("returns.create", async (req, ctx) => {
       returnedByItem.set(line.saleItemId, (returnedByItem.get(line.saleItemId) ?? 0) + line.quantity);
     }
     const fullyReturned = sale.items.every(
-      (saleItem) => (returnedByItem.get(saleItem.id) ?? 0) >= saleItem.quantity,
+      (saleItem) =>
+        (returnedByItem.get(saleItem.id) ?? 0) >=
+        saleItem.quantity - Number.EPSILON * Math.max(1, Math.abs(saleItem.quantity)) * 4,
     );
     await tx.sale.update({
       where: { id: sale.id },
@@ -169,20 +240,39 @@ export const POST = withAuth("returns.create", async (req, ctx) => {
         status: fullyReturned ? SALE_STATUS.REFUNDED : SALE_STATUS.PARTIALLY_REFUNDED,
       },
     });
+    const refundAmount = total - creditApplied;
+    if (refundAmount > 0) {
+      await tx.payment.create({
+        data: {
+          saleId: sale.id,
+          method: input.refundMethod,
+          amount: refundAmount,
+          type: "REFUND",
+          collectedById: ctx.user.id,
+          receiptReference: `${reference}-RF`,
+        },
+      });
+    }
 
-    return createdReturn;
+    return { record: createdReturn, duplicate: false };
   });
 
+  if (result.duplicate) return ok(result.record);
   const meta = requestMeta(req);
   await writeAuditLog({
     userId: ctx.user.id,
     userEmail: ctx.user.email,
     action: "REFUND",
     entity: "Return",
-    entityId: result.id,
-    after: { reference: result.reference, total: result.total, saleId: sale.id },
+    entityId: result.record.id,
+    after: {
+      reference: result.record.reference,
+      total: result.record.total,
+      creditApplied: result.record.creditApplied,
+      saleId: input.saleId,
+    },
     ...meta,
   });
 
-  return created(result);
+  return created(result.record);
 });

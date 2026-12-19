@@ -1,12 +1,13 @@
 import prisma from "@/lib/db";
 import { purchaseUpdateSchema } from "@/lib/validation";
-import { ApiError, handleError, ok, parseJson, requestMeta, withAuth } from "@/lib/api";
+import { ApiError, handleError, ok, parseJson, requestMeta, resolveBranchId, withAuth } from "@/lib/api";
 import { writeAuditLog } from "@/lib/audit";
 
-export const GET = withAuth("purchases.view", async (_req, ctx) => {
+export const GET = withAuth("purchases.view", async (req, ctx) => {
   try {
-    const purchase = await prisma.purchase.findUnique({
-      where: { id: ctx.params.id },
+    const branchId = resolveBranchId(ctx.user, req.nextUrl.searchParams.get("branchId"));
+    const purchase = await prisma.purchase.findFirst({
+      where: { id: ctx.params.id, ...(branchId ? { branchId } : {}) },
       include: {
         supplier: true,
         branch: true,
@@ -34,8 +35,9 @@ export const GET = withAuth("purchases.view", async (_req, ctx) => {
 
 export const PATCH = withAuth("purchases.update", async (req, ctx) => {
   const input = await parseJson(req, purchaseUpdateSchema);
-  const existing = await prisma.purchase.findUnique({
-    where: { id: ctx.params.id },
+  const branchId = resolveBranchId(ctx.user, req.nextUrl.searchParams.get("branchId"));
+  const existing = await prisma.purchase.findFirst({
+    where: { id: ctx.params.id, ...(branchId ? { branchId } : {}) },
     include: { items: true },
   });
   if (!existing) throw new ApiError(404, "Purchase not found");
@@ -59,6 +61,24 @@ export const PATCH = withAuth("purchases.update", async (req, ctx) => {
   const total = Math.max(0, subtotal - discount + tax);
 
   const purchase = await prisma.$transaction(async (tx) => {
+    const current = await tx.purchase.findFirst({
+      where: { id: ctx.params.id, ...(branchId ? { branchId } : {}) },
+    });
+    if (!current) throw new ApiError(404, "Purchase not found");
+    if (current.status === "RECEIVED") {
+      throw new ApiError(409, "A received purchase cannot be modified");
+    }
+    const claimed = await tx.purchase.updateMany({
+      where: {
+        id: current.id,
+        status: existing.status,
+        updatedAt: existing.updatedAt,
+        ...(branchId ? { branchId } : {}),
+      },
+      data: { updatedAt: new Date() },
+    });
+    if (claimed.count !== 1) throw new ApiError(409, "Purchase changed; refresh and try again");
+
     if (input.items) {
       await tx.purchaseItem.deleteMany({ where: { purchaseId: ctx.params.id } });
     }
@@ -105,12 +125,35 @@ export const PATCH = withAuth("purchases.update", async (req, ctx) => {
 });
 
 export const DELETE = withAuth("purchases.delete", async (req, ctx) => {
-  const existing = await prisma.purchase.findUnique({ where: { id: ctx.params.id } });
+  const branchId = resolveBranchId(ctx.user, req.nextUrl.searchParams.get("branchId"));
+  const existing = await prisma.purchase.findFirst({
+    where: { id: ctx.params.id, ...(branchId ? { branchId } : {}) },
+  });
   if (!existing) throw new ApiError(404, "Purchase not found");
   if (existing.status === "RECEIVED") {
     throw new ApiError(409, "A received purchase cannot be deleted");
   }
-  await prisma.purchase.delete({ where: { id: ctx.params.id } });
+  const deleted = await prisma.$transaction(async (tx) => {
+    const current = await tx.purchase.findFirst({
+      where: { id: ctx.params.id, ...(branchId ? { branchId } : {}) },
+    });
+    if (!current) throw new ApiError(404, "Purchase not found");
+    if (current.status === "RECEIVED") {
+      throw new ApiError(409, "A received purchase cannot be deleted");
+    }
+    const claimed = await tx.purchase.updateMany({
+      where: {
+        id: current.id,
+        status: existing.status,
+        updatedAt: existing.updatedAt,
+        ...(branchId ? { branchId } : {}),
+      },
+      data: { updatedAt: new Date() },
+    });
+    if (claimed.count !== 1) throw new ApiError(409, "Purchase changed; refresh and try again");
+    await tx.purchase.delete({ where: { id: current.id } });
+    return current;
+  });
   const meta = requestMeta(req);
   await writeAuditLog({
     userId: ctx.user.id,
@@ -118,7 +161,7 @@ export const DELETE = withAuth("purchases.delete", async (req, ctx) => {
     action: "DELETE",
     entity: "Purchase",
     entityId: ctx.params.id,
-    before: { reference: existing.reference, total: existing.total },
+    before: { reference: deleted.reference, total: deleted.total },
     ...meta,
   });
   return ok({ success: true });

@@ -1,8 +1,9 @@
 import type { NextRequest } from "next/server";
 import prisma from "@/lib/db";
 import { productCreateSchema } from "@/lib/validation";
-import { ApiError, created, getPagination, ok, paginated, parseJson, requestMeta, withAuth } from "@/lib/api";
+import { ApiError, created, getPagination, ok, paginated, parseJson, requestMeta, resolveBranchId, withAuth } from "@/lib/api";
 import { writeAuditLog } from "@/lib/audit";
+import { hasPermission } from "@/lib/rbac";
 
 async function assertIdentifiersAvailable(
   sku: string,
@@ -28,12 +29,13 @@ async function assertIdentifiersAvailable(
   }
 }
 
-export const GET = withAuth("products.view", async (req: NextRequest) => {
+export const GET = withAuth("products.view", async (req: NextRequest, ctx) => {
   const sp = req.nextUrl.searchParams;
   const q = sp.get("q")?.trim();
   const categoryId = sp.get("categoryId");
   const active = sp.get("isActive");
-  const branchId = sp.get("branchId");
+  const branchId = resolveBranchId(ctx.user, sp.get("branchId"));
+  const canViewInventory = hasPermission(ctx.user.permissions, "inventory.view");
 
   const where = {
     ...(q
@@ -51,7 +53,7 @@ export const GET = withAuth("products.view", async (req: NextRequest) => {
   };
 
   const { page, pageSize, skip, take } = getPagination(sp);
-  const [data, total] = await Promise.all([
+  const [products, total] = await Promise.all([
     prisma.product.findMany({
       where,
       orderBy: { createdAt: "desc" },
@@ -71,11 +73,20 @@ export const GET = withAuth("products.view", async (req: NextRequest) => {
     prisma.product.count({ where }),
   ]);
 
+  const data = canViewInventory
+    ? products
+    : products.map((product) => ({
+        ...product,
+        inventoryVisible: false,
+        variants: product.variants.map((variant) => ({ ...variant, inventory: [] })),
+      }));
   return ok(paginated(data, total, page, pageSize));
 });
 
 export const POST = withAuth("products.create", async (req, ctx) => {
   const input = await parseJson(req, productCreateSchema);
+  const branchId = resolveBranchId(ctx.user, req.nextUrl.searchParams.get("branchId"));
+  const canViewInventory = hasPermission(ctx.user.permissions, "inventory.view");
   const { variants, ...productData } = input;
 
   const barcodes = [productData.barcode, ...variants.map((v) => v.barcode)].filter(
@@ -109,7 +120,15 @@ export const POST = withAuth("products.create", async (req, ctx) => {
         })),
       },
     },
-    include: { variants: { include: { inventory: true } }, category: true, taxRate: true },
+    include: {
+      variants: {
+        include: {
+          inventory: branchId ? { where: { branchId } } : true,
+        },
+      },
+      category: true,
+      taxRate: true,
+    },
   });
 
   const meta = requestMeta(req);
@@ -123,5 +142,11 @@ export const POST = withAuth("products.create", async (req, ctx) => {
     ...meta,
   });
 
-  return created(product);
+  return created(canViewInventory
+    ? product
+    : {
+        ...product,
+        inventoryVisible: false,
+        variants: product.variants.map((variant) => ({ ...variant, inventory: [] })),
+      });
 });

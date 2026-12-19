@@ -27,10 +27,26 @@ export const REPORTABLE_SALE_STATUS = [
   SALE_STATUS.PARTIALLY_REFUNDED,
   SALE_STATUS.REFUNDED,
 ] as const;
+export const ORDERABLE_SALE_STATUS = [...REPORTABLE_SALE_STATUS, SALE_STATUS.VOID] as const;
+
+export const ORDER_STATUS = {
+  PENDING: "PENDING",
+  CONFIRMED: "CONFIRMED",
+  PROCESSING: "PROCESSING",
+  READY: "READY",
+  OUT_FOR_DELIVERY: "OUT_FOR_DELIVERY",
+  DELIVERED: "DELIVERED",
+  COMPLETED: "COMPLETED",
+  CANCELLED: "CANCELLED",
+} as const;
+export type OrderStatus = (typeof ORDER_STATUS)[keyof typeof ORDER_STATUS];
+export const ORDER_STATUSES = Object.values(ORDER_STATUS);
 
 export const PAYMENT_METHOD = {
   CASH: "CASH",
   CARD: "CARD",
+  DEBIT_CARD: "DEBIT_CARD",
+  CREDIT_CARD: "CREDIT_CARD",
   BANK: "BANK",
 } as const;
 export type PaymentMethod = (typeof PAYMENT_METHOD)[keyof typeof PAYMENT_METHOD];

@@ -3,6 +3,7 @@ import { inventoryAdjustSchema } from "@/lib/validation";
 import { ApiError, ok, parseJson, requestMeta, resolveBranchId, withAuth } from "@/lib/api";
 import { writeAuditLog } from "@/lib/audit";
 import { STOCK_MOVEMENT_TYPE } from "@/lib/constants";
+import { calculateStockIssue } from "@/lib/phase3";
 
 /** Manual stock adjustment. Always records a StockMovement inside a transaction. */
 export const POST = withAuth("inventory.adjust", async (req, ctx) => {
@@ -38,7 +39,13 @@ export const POST = withAuth("inventory.adjust", async (req, ctx) => {
       data: {
         variantId: input.variantId,
         branchId,
-        type: STOCK_MOVEMENT_TYPE.ADJUSTMENT,
+        type: input.reason === "DAMAGE"
+          ? "DAMAGED"
+          : input.reason === "EXPIRED"
+            ? "EXPIRED"
+            : input.reason === "LOST"
+              ? "LOST"
+              : STOCK_MOVEMENT_TYPE.ADJUSTMENT,
         quantity: input.delta,
         balanceAfter: next,
         referenceType: "Manual",

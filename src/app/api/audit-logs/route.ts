@@ -1,8 +1,8 @@
 import type { NextRequest } from "next/server";
 import prisma from "@/lib/db";
-import { getPagination, ok, paginated, withAuth } from "@/lib/api";
+import { getPagination, ok, paginated, resolveBranchId, withAuth } from "@/lib/api";
 
-export const GET = withAuth("audit.view", async (req: NextRequest) => {
+export const GET = withAuth("audit.view", async (req: NextRequest, ctx) => {
   const sp = req.nextUrl.searchParams;
   const entity = sp.get("entity");
   const action = sp.get("action");
@@ -10,8 +10,10 @@ export const GET = withAuth("audit.view", async (req: NextRequest) => {
   const from = sp.get("from");
   const to = sp.get("to");
   const q = sp.get("q")?.trim();
+  const branchId = resolveBranchId(ctx.user, sp.get("branchId"));
 
   const where = {
+    ...(branchId ? { user: { is: { branchId } } } : {}),
     ...(entity ? { entity } : {}),
     ...(action ? { action } : {}),
     ...(userId ? { userId } : {}),

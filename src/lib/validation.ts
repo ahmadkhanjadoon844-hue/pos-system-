@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   EXPENSE_CATEGORIES,
   PAYMENT_METHODS,
+  ORDER_STATUSES,
   PURCHASE_STATUSES,
   SALE_STATUSES,
   UNITS,
@@ -47,6 +48,12 @@ export const branchCreateSchema = z.object({
   isActive: z.boolean().optional().default(true),
 });
 export const branchUpdateSchema = branchCreateSchema.partial();
+export const businessSettingsSchema = z.object({
+  name: z.string().trim().min(1, "Business name is required").max(120),
+  address: optionalText,
+  phone: optionalText,
+  logoUrl: z.string().regex(/^\/uploads\/business-logos\/[a-z0-9-]+\.(jpg|png|webp)$/i).nullable().optional(),
+});
 
 // ---- roles -----------------------------------------------------------------
 
@@ -137,6 +144,7 @@ export const inventoryAdjustSchema = z.object({
   branchId: optionalId,
   delta: z.number().refine((v) => v !== 0, "Adjustment cannot be zero"),
   note: optionalText,
+  reason: z.enum(["COUNT", "DAMAGE", "EXPIRED", "LOST", "TRANSFER"]).optional().default("COUNT"),
 });
 
 // ---- suppliers -------------------------------------------------------------
@@ -197,6 +205,7 @@ export const saleItemSchema = z.object({
   variantId: z.string().min(1, "Variant is required"),
   quantity,
   discount: money.default(0),
+  offlinePriceToken: z.string().min(1).max(2048).optional(),
 });
 
 export const paymentSchema = z.object({
@@ -206,18 +215,56 @@ export const paymentSchema = z.object({
 });
 
 export const saleCreateSchema = z.object({
+  clientRequestId: z.string().uuid().optional(),
+  clientCreatedAt: z.string().datetime({ offset: true }).optional(),
+  offlineSync: z.boolean().optional().default(false),
   customerId: optionalId,
   branchId: optionalId,
+  creditSale: z.boolean().optional().default(false),
+  creditDays: z.number().int().min(1).max(365).optional().default(30),
   items: z.array(saleItemSchema).min(1, "Cart is empty"),
   cartDiscount: money.default(0),
   payments: z.array(paymentSchema).default([]),
   notes: optionalText,
   status: z.enum(["COMPLETED", "HELD"] as [string, ...string[]]).optional().default("COMPLETED"),
+}).superRefine((input, context) => {
+  if (input.status === "HELD" && input.payments.length > 0) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Held sales cannot include payments",
+      path: ["payments"],
+    });
+  }
+  if (input.offlineSync && !input.clientRequestId) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Offline sales require a request ID",
+      path: ["clientRequestId"],
+    });
+  }
+  if (input.offlineSync && !input.clientCreatedAt) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Offline sales require their original checkout time",
+      path: ["clientCreatedAt"],
+    });
+  }
+});
+
+export const creditPaymentSchema = z.object({
+  clientRequestId: z.string().uuid(),
+  method: z.enum(PAYMENT_METHODS as unknown as [string, ...string[]]),
+  amount: money.refine((amount) => amount > 0, "Payment must be greater than zero"),
+  reference: optionalText,
 });
 
 export const saleCompleteSchema = z.object({
   payments: z.array(paymentSchema).min(1, "At least one payment is required"),
   notes: optionalText,
+});
+
+export const orderStatusUpdateSchema = z.object({
+  status: z.enum(ORDER_STATUSES as unknown as [string, ...string[]]),
 });
 
 // ---- returns ---------------------------------------------------------------
@@ -229,10 +276,50 @@ export const returnItemSchema = z.object({
 });
 
 export const returnCreateSchema = z.object({
+  clientRequestId: z.string().uuid().optional(),
   saleId: z.string().min(1, "Sale is required"),
   items: z.array(returnItemSchema).min(1, "Select at least one item to return"),
-  refundMethod: z.enum(PAYMENT_METHODS as unknown as [string, ...string[]]),
+  refundMethod: z.enum(["CASH", "CARD"]),
   reason: optionalText,
+}).superRefine((input, context) => {
+  const saleItemIds = input.items.map((item) => item.saleItemId);
+  if (new Set(saleItemIds).size !== saleItemIds.length) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Each sale item can only appear once per return",
+      path: ["items"],
+    });
+  }
+});
+
+export const exchangeCreateSchema = z.object({
+  clientRequestId: z.string().uuid().optional(),
+  saleId: z.string().min(1, "Sale is required"),
+  items: z.array(returnItemSchema).min(1, "Select at least one returned item"),
+  exchangeItems: z.array(z.object({
+    variantId: z.string().min(1, "Exchange variant is required"),
+    quantity,
+    discount: money.default(0),
+  })).min(1, "Select at least one exchange item"),
+  paymentMethod: z.enum(["CASH", "CARD"]),
+  reason: optionalText,
+}).superRefine((input, context) => {
+  const saleItemIds = input.items.map((item) => item.saleItemId);
+  if (new Set(saleItemIds).size !== saleItemIds.length) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Each sale item can only appear once per exchange",
+      path: ["items"],
+    });
+  }
+  const variantIds = input.exchangeItems.map((item) => item.variantId);
+  if (new Set(variantIds).size !== variantIds.length) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Each exchange variant can only appear once",
+      path: ["exchangeItems"],
+    });
+  }
 });
 
 // ---- expenses --------------------------------------------------------------

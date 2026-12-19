@@ -8,6 +8,8 @@ dist
 !.env.example
 prisma/*.db
 prisma/*.db-journal
+backups/
+public/uploads/products/
 .DS_Store
 coverage
 *.tsbuildinfo

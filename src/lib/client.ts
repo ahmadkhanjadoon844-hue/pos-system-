@@ -15,7 +15,9 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   const res = await fetch(url, {
     ...options,
     headers: {
-      "Content-Type": "application/json",
+      ...(typeof FormData !== "undefined" && options.body instanceof FormData
+        ? {}
+        : { "Content-Type": "application/json" }),
       ...(options.headers ?? {}),
     },
     cache: "no-store",
@@ -34,6 +36,8 @@ export const api = {
   get: <T>(url: string) => request<T>(url),
   post: <T>(url: string, data?: unknown) =>
     request<T>(url, { method: "POST", body: JSON.stringify(data ?? {}) }),
+  upload: <T>(url: string, data: FormData) =>
+    request<T>(url, { method: "POST", body: data }),
   patch: <T>(url: string, data?: unknown) =>
     request<T>(url, { method: "PATCH", body: JSON.stringify(data ?? {}) }),
   put: <T>(url: string, data?: unknown) =>

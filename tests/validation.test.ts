@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatCents, fromCents, toCents } from "@/lib/money";
-import { loginSchema, productCreateSchema, saleCreateSchema } from "@/lib/validation";
+import { businessSettingsSchema, exchangeCreateSchema, loginSchema, productCreateSchema, saleCreateSchema } from "@/lib/validation";
 
 describe("money", () => {
   it("converts decimal amounts to integer cents", () => {
@@ -27,6 +27,24 @@ describe("money", () => {
 describe("loginSchema", () => {
   it("accepts a valid login", () => {
     expect(loginSchema.safeParse({ email: "a@b.com", password: "secret" }).success).toBe(true);
+  });
+
+  describe("businessSettingsSchema", () => {
+    it("accepts business details and a locally uploaded logo path", () => {
+      expect(businessSettingsSchema.safeParse({
+        name: "Corner Shop",
+        address: "Main Street",
+        phone: "555-0100",
+        logoUrl: "/uploads/business-logos/a1b2c3.webp",
+      }).success).toBe(true);
+    });
+
+    it("does not allow external logo URLs", () => {
+      expect(businessSettingsSchema.safeParse({
+        name: "Corner Shop",
+        logoUrl: "https://example.invalid/logo.png",
+      }).success).toBe(false);
+    });
   });
 
   it("rejects an invalid email", () => {
@@ -77,6 +95,15 @@ describe("saleCreateSchema", () => {
     expect(result.success).toBe(true);
   });
 
+  it("rejects payments on held sales", () => {
+    const result = saleCreateSchema.safeParse({
+      items: [{ variantId: "v1", quantity: 1 }],
+      payments: [{ method: "CASH", amount: 100 }],
+      status: "HELD",
+    });
+    expect(result.success).toBe(false);
+  });
+
   it("rejects an empty cart", () => {
     const result = saleCreateSchema.safeParse({ items: [], payments: [] });
     expect(result.success).toBe(false);
@@ -86,6 +113,39 @@ describe("saleCreateSchema", () => {
     const result = saleCreateSchema.safeParse({
       items: [{ variantId: "v1", quantity: 0 }],
       payments: [{ method: "CASH", amount: 100 }],
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("accepts an idempotent offline sale with its original checkout time", () => {
+    const result = saleCreateSchema.safeParse({
+      clientRequestId: "b79f69cf-1ec8-4b06-8ee1-e3d7106a9c13",
+      clientCreatedAt: new Date().toISOString(),
+      offlineSync: true,
+      branchId: "branch-1",
+      items: [{ variantId: "v1", quantity: 1 }],
+      payments: [{ method: "CASH", amount: 100 }],
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.offlineSync).toBe(true);
+      expect(result.data.clientRequestId).toBe("b79f69cf-1ec8-4b06-8ee1-e3d7106a9c13");
+    }
+  });
+
+  it("rejects invalid offline sale request IDs", () => {
+    const result = saleCreateSchema.safeParse({
+      clientRequestId: "not-a-uuid",
+      items: [{ variantId: "v1", quantity: 1 }],
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("requires request IDs and original timestamps for offline sales", () => {
+    const result = saleCreateSchema.safeParse({
+      offlineSync: true,
+      items: [{ variantId: "v1", quantity: 1 }],
+      payments: [],
     });
     expect(result.success).toBe(false);
   });

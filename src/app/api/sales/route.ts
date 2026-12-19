@@ -6,21 +6,27 @@ import { writeAuditLog } from "@/lib/audit";
 import { computeCart, computeChange, sumPayments } from "@/lib/pos";
 import { SALE_STATUS, STOCK_MOVEMENT_TYPE } from "@/lib/constants";
 import { generateReference } from "@/lib/sequence";
+import { isValidOfflineSaleTimestamp, verifyOfflinePriceToken } from "@/lib/offline-pricing";
 
 interface CheckoutVariant {
   id: string;
   name: string;
   sku: string;
   price: number;
+  cost: number;
   productId: string;
   productName: string;
   trackInventory: boolean;
   taxRate: number;
 }
 
-async function loadVariants(variantIds: string[]): Promise<Map<string, CheckoutVariant>> {
+async function loadVariants(variantIds: string[], includeInactive = false): Promise<Map<string, CheckoutVariant>> {
   const variants = await prisma.productVariant.findMany({
-    where: { id: { in: variantIds }, isActive: true },
+    where: {
+      id: { in: variantIds },
+      ...(includeInactive ? {} : { isActive: true }),
+      product: includeInactive ? {} : { isActive: true },
+    },
     include: { product: { include: { taxRate: true } } },
   });
   const map = new Map<string, CheckoutVariant>();
@@ -30,6 +36,7 @@ async function loadVariants(variantIds: string[]): Promise<Map<string, CheckoutV
       name: variant.name,
       sku: variant.sku,
       price: variant.price,
+      cost: variant.cost,
       productId: variant.productId,
       productName: variant.product.name,
       trackInventory: variant.product.trackInventory,
@@ -97,8 +104,50 @@ export const POST = withAuth("sales.create", async (req, ctx) => {
   const branchId = resolveBranchId(ctx.user, input.branchId, "branches.update");
   if (!branchId) throw new ApiError(400, "A branch is required to record a sale");
 
+  if (input.clientRequestId) {
+    const existingSale = await prisma.sale.findUnique({
+      where: { clientRequestId: input.clientRequestId },
+      include: { items: true, payments: true, customer: true, branch: true, user: { select: { id: true, name: true } } },
+    });
+    if (existingSale) {
+      if (existingSale.branchId !== branchId || existingSale.userId !== ctx.user.id) {
+        throw new ApiError(409, "This offline sale request has already been used");
+      }
+      return ok(existingSale);
+    }
+  }
+
+  if (
+    input.offlineSync &&
+    (!input.clientCreatedAt || !isValidOfflineSaleTimestamp(input.clientCreatedAt))
+  ) {
+    throw new ApiError(400, "Offline sale time must be within the supported sync window");
+  }
+
+  const offlinePrices = new Map<string, { unitPrice: number; unitCost?: number; taxRate: number }>();
+  if (input.offlineSync) {
+    for (const item of input.items) {
+      const snapshot = item.offlinePriceToken
+        ? verifyOfflinePriceToken(item.offlinePriceToken)
+        : null;
+      if (
+        !snapshot ||
+        snapshot.variantId !== item.variantId ||
+        snapshot.branchId !== branchId ||
+        snapshot.userId !== ctx.user.id
+      ) {
+        throw new ApiError(409, "Offline price data is missing, expired, or does not match this sale");
+      }
+      offlinePrices.set(item.variantId, {
+        unitPrice: snapshot.unitPrice,
+        unitCost: snapshot.unitCost,
+        taxRate: snapshot.taxRate,
+      });
+    }
+  }
+
   const variantIds = Array.from(new Set(input.items.map((item) => item.variantId)));
-  const variantMap = await loadVariants(variantIds);
+  const variantMap = await loadVariants(variantIds, input.offlineSync);
   if (variantMap.size !== variantIds.length) {
     throw new ApiError(400, "One or more items are unavailable");
   }
@@ -106,21 +155,39 @@ export const POST = withAuth("sales.create", async (req, ctx) => {
   // Build cart lines using authoritative DB prices (client prices are never trusted).
   const cartInput = input.items.map((item) => {
     const variant = variantMap.get(item.variantId)!;
+    const offlinePrice = offlinePrices.get(item.variantId);
     return {
-      unitPrice: variant.price,
+      unitPrice: offlinePrice?.unitPrice ?? variant.price,
       quantity: item.quantity,
       discount: item.discount,
-      taxRate: variant.taxRate,
+      taxRate: offlinePrice?.taxRate ?? variant.taxRate,
     };
   });
   const totals = computeCart(cartInput, input.cartDiscount);
 
   const isCompleted = input.status === SALE_STATUS.COMPLETED;
   const paidTotal = sumPayments(input.payments);
-  if (isCompleted && paidTotal < totals.total) {
+  const isCreditSale = isCompleted && input.creditSale;
+  if (input.creditSale && input.status !== SALE_STATUS.COMPLETED) {
+    throw new ApiError(400, "A credit sale must be completed at checkout");
+  }
+  if (input.creditSale && input.offlineSync) {
+    throw new ApiError(400, "Credit sales must be recorded while online");
+  }
+  if (input.creditSale && !input.customerId) {
+    throw new ApiError(400, "Select a customer for a credit sale");
+  }
+  if (isCompleted && paidTotal < totals.total && !input.creditSale) {
     throw new ApiError(400, "Payment does not cover the total amount");
   }
+  if (isCreditSale && paidTotal >= totals.total) {
+    throw new ApiError(400, "Credit sales must have an outstanding balance");
+  }
+  if (isCreditSale && paidTotal > totals.total) {
+    throw new ApiError(400, "Payments cannot exceed the invoice total for a credit sale");
+  }
   const changeDue = isCompleted ? computeChange(paidTotal, totals.total) : 0;
+  let syncReviewRequired = false;
 
   if (input.customerId) {
     const customer = await prisma.customer.findUnique({ where: { id: input.customerId } });
@@ -141,9 +208,10 @@ export const POST = withAuth("sales.create", async (req, ctx) => {
           where: { variantId_branchId: { variantId: item.variantId, branchId } },
         });
         const current = inventory?.quantity ?? 0;
-        if (current < item.quantity) {
+        if (current < item.quantity && !input.offlineSync) {
           throw new ApiError(400, `Insufficient stock for ${displayName(variant)}`);
         }
+        if (current < item.quantity) syncReviewRequired = true;
         const next = current - item.quantity;
         if (inventory) {
           await tx.inventoryItem.update({ where: { id: inventory.id }, data: { quantity: next } });
@@ -170,6 +238,7 @@ export const POST = withAuth("sales.create", async (req, ctx) => {
     return tx.sale.create({
       data: {
         reference,
+        clientRequestId: input.clientRequestId,
         branchId,
         userId: ctx.user.id,
         customerId: input.customerId,
@@ -181,6 +250,14 @@ export const POST = withAuth("sales.create", async (req, ctx) => {
         total: totals.total,
         paidTotal: isCompleted ? paidTotal : 0,
         changeDue,
+        fulfillmentStatus: isCompleted ? "PENDING" : null,
+        creditDueAt: isCreditSale
+          ? new Date(Date.now() + input.creditDays * 24 * 60 * 60 * 1000)
+          : null,
+        syncReviewRequired,
+        ...(input.offlineSync && input.clientCreatedAt
+          ? { createdAt: new Date(input.clientCreatedAt) }
+          : {}),
         items: {
           create: input.items.map((item, index) => {
             const variant = variantMap.get(item.variantId)!;
@@ -190,7 +267,10 @@ export const POST = withAuth("sales.create", async (req, ctx) => {
               name: displayName(variant),
               sku: variant.sku,
               quantity: item.quantity,
-              unitPrice: variant.price,
+              unitPrice: cartInput[index].unitPrice,
+              unitCostAtSale: offlinePrices.has(item.variantId)
+                ? offlinePrices.get(item.variantId)?.unitCost ?? null
+                : variant.cost,
               discount: line.discount + line.cartDiscount,
               taxRate: line.taxRate,
               taxAmount: line.tax,
@@ -199,12 +279,24 @@ export const POST = withAuth("sales.create", async (req, ctx) => {
           }),
         },
         payments: {
-          create: input.payments.map((payment) => ({
-            method: payment.method,
-            amount: payment.amount,
-            reference: payment.reference,
-          })),
+          create: (() => {
+            let remainingBalance = isCreditSale ? totals.total : 0;
+            return input.payments.map((payment) => {
+              remainingBalance = Math.max(0, remainingBalance - payment.amount);
+              return {
+                method: payment.method,
+                amount: payment.amount,
+                reference: payment.reference,
+                type: isCreditSale ? "CREDIT_INITIAL" : "SALE",
+                collectedById: ctx.user.id,
+                balanceAfter: remainingBalance,
+              };
+            });
+          })(),
         },
+        ...(isCompleted
+          ? { orderStatusHistory: { create: { toStatus: "PENDING", userId: ctx.user.id } } }
+          : {}),
       },
       include: { items: true, payments: true, customer: true, branch: true, user: { select: { id: true, name: true } } },
     });

@@ -30,6 +30,7 @@ export function toSessionUser(user: UserWithRole): SessionUser {
     roleId: user.roleId,
     roleName: user.role.name,
     branchId: user.branchId,
+    activeBranchId: user.activeBranchId,
     permissions: user.role.permissions.map((rp) => rp.permission.key),
   };
 }

@@ -13,6 +13,7 @@ interface Sale {
   id: string;
   reference: string;
   status: string;
+  syncReviewRequired: boolean;
   total: number;
   createdAt: string;
   customer: { id: string; name: string } | null;
@@ -44,6 +45,13 @@ export default function SalesPage() {
     { key: "branch", header: "Branch", render: (row) => row.branch.name },
     { key: "items", header: "Items", render: (row) => row._count.items },
     { key: "status", header: "Status", render: (row) => <Badge tone={tone(row.status)}>{row.status}</Badge> },
+    {
+      key: "stockReview",
+      header: "Offline sync",
+      render: (row) => row.syncReviewRequired
+        ? <Badge tone="amber">Stock review</Badge>
+        : "—",
+    },
     { key: "total", header: "Total", render: (row) => <span className="font-medium">{formatCents(row.total)}</span> },
     { key: "createdAt", header: "Date", render: (row) => formatDateTime(row.createdAt) },
   ];

@@ -1,10 +1,13 @@
 import prisma from "@/lib/db";
 import { productUpdateSchema } from "@/lib/validation";
-import { ApiError, handleError, ok, parseJson, requestMeta, withAuth } from "@/lib/api";
+import { ApiError, handleError, ok, parseJson, requestMeta, resolveBranchId, withAuth } from "@/lib/api";
 import { writeAuditLog } from "@/lib/audit";
+import { hasPermission } from "@/lib/rbac";
 
-export const GET = withAuth("products.view", async (_req, ctx) => {
+export const GET = withAuth("products.view", async (req, ctx) => {
   try {
+    const branchId = resolveBranchId(ctx.user, req.nextUrl.searchParams.get("branchId"));
+    const canViewInventory = hasPermission(ctx.user.permissions, "inventory.view");
     const product = await prisma.product.findUnique({
       where: { id: ctx.params.id },
       include: {
@@ -12,12 +15,23 @@ export const GET = withAuth("products.view", async (_req, ctx) => {
         taxRate: true,
         variants: {
           orderBy: { createdAt: "asc" },
-          include: { inventory: { include: { branch: { select: { id: true, name: true } } } } },
+          include: {
+            inventory: {
+              ...(branchId ? { where: { branchId } } : {}),
+              include: { branch: { select: { id: true, name: true } } },
+            },
+          },
         },
       },
     });
     if (!product) throw new ApiError(404, "Product not found");
-    return ok(product);
+    return ok(canViewInventory
+      ? product
+      : {
+          ...product,
+            inventoryVisible: false,
+            variants: product.variants.map((variant) => ({ ...variant, inventory: [] })),
+        });
   } catch (error) {
     return handleError(error);
   }
@@ -25,6 +39,8 @@ export const GET = withAuth("products.view", async (_req, ctx) => {
 
 export const PATCH = withAuth("products.update", async (req, ctx) => {
   const input = await parseJson(req, productUpdateSchema);
+  const branchId = resolveBranchId(ctx.user, req.nextUrl.searchParams.get("branchId"));
+  const canViewInventory = hasPermission(ctx.user.permissions, "inventory.view");
   const existing = await prisma.product.findUnique({
     where: { id: ctx.params.id },
     include: { variants: true },
@@ -40,6 +56,9 @@ export const PATCH = withAuth("products.update", async (req, ctx) => {
       const keepIds: string[] = [];
       for (const variant of variants) {
         if (variant.id) {
+          if (!existing.variants.some((current) => current.id === variant.id)) {
+            throw new ApiError(404, "Product variant not found for this product");
+          }
           const row = await tx.productVariant.update({
             where: { id: variant.id },
             data: {
@@ -96,7 +115,15 @@ export const PATCH = withAuth("products.update", async (req, ctx) => {
 
     return tx.product.findUniqueOrThrow({
       where: { id: ctx.params.id },
-      include: { variants: { include: { inventory: true } }, category: true, taxRate: true },
+      include: {
+        variants: {
+          include: {
+            inventory: branchId ? { where: { branchId } } : true,
+          },
+        },
+        category: true,
+        taxRate: true,
+      },
     });
   });
 
@@ -112,7 +139,13 @@ export const PATCH = withAuth("products.update", async (req, ctx) => {
     ...meta,
   });
 
-  return ok(updated);
+  return ok(canViewInventory
+    ? updated
+    : {
+        ...updated,
+        inventoryVisible: false,
+        variants: updated.variants.map((variant) => ({ ...variant, inventory: [] })),
+      });
 });
 
 export const DELETE = withAuth("products.delete", async (req, ctx) => {

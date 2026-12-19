@@ -56,15 +56,26 @@ export function computeCart(lines: CartLineInput[], cartDiscount = 0): CartTotal
   const netSum = base.reduce((sum, line) => sum + line.net, 0);
   const appliedCartDiscount = clampInt(cartDiscount, 0, Math.max(netSum, 0));
 
-  let allocated = 0;
-  const computed: CartLineComputed[] = base.map((line, index) => {
-    let share: number;
-    if (index === base.length - 1) {
-      share = appliedCartDiscount - allocated;
-    } else {
-      share = netSum === 0 ? 0 : Math.round((appliedCartDiscount * line.net) / netSum);
+  const cartDiscountShares = base.map(() => 0);
+  if (netSum > 0 && appliedCartDiscount > 0) {
+    const remainders = base.map((line, index) => {
+      const exactShare = (appliedCartDiscount * line.net) / netSum;
+      cartDiscountShares[index] = Math.floor(exactShare);
+      return { index, remainder: exactShare - cartDiscountShares[index] };
+    });
+    let remaining = appliedCartDiscount - cartDiscountShares.reduce((sum, share) => sum + share, 0);
+    remainders.sort((a, b) => b.remainder - a.remainder);
+    for (const { index } of remainders) {
+      if (remaining === 0) break;
+      if (cartDiscountShares[index] < base[index].net) {
+        cartDiscountShares[index] += 1;
+        remaining -= 1;
+      }
     }
-    allocated += share;
+  }
+
+  const computed: CartLineComputed[] = base.map((line, index) => {
+    const share = cartDiscountShares[index];
     const net = line.net - share;
     const tax = Math.round((net * line.taxRate) / 100);
     return { ...line, cartDiscount: share, net, tax, total: net + tax };
@@ -110,6 +121,20 @@ export function isPaymentComplete(payments: PaymentInput[], total: number): bool
 /** Remaining balance due after partial payments. */
 export function remainingDue(payments: PaymentInput[], total: number): number {
   return Math.max(0, Math.round(total) - sumPayments(payments));
+}
+
+/** Common cash amounts that cover the remaining balance, in cents. */
+export function suggestCashTenders(due: number): number[] {
+  const remaining = Math.max(0, Math.round(due));
+  if (remaining === 0) return [];
+
+  return Array.from(
+    new Set([
+      remaining,
+      Math.ceil(remaining / 500) * 500,
+      Math.ceil(remaining / 1000) * 1000,
+    ]),
+  );
 }
 
 /** Profit for a line given unit cost (cents). */

@@ -7,6 +7,7 @@ import {
   lineProfit,
   remainingDue,
   sumPayments,
+  suggestCashTenders,
 } from "@/lib/pos";
 
 describe("computeLine", () => {
@@ -75,6 +76,20 @@ describe("computeCart", () => {
     expect(cart.total).toBe(0);
   });
 
+  it("allocates a small cart discount without negative per-line discounts", () => {
+    const cart = computeCart(
+      Array.from({ length: 4 }, () => ({ unitPrice: 1, quantity: 1, taxRate: 0 })),
+      2,
+    );
+
+    expect(cart.lines.map((line) => line.cartDiscount)).toEqual([1, 1, 0, 0]);
+    expect(cart.lines.every(
+      (line) => line.cartDiscount >= 0 && line.cartDiscount <= line.gross - line.discount,
+    )).toBe(true);
+    expect(cart.lines.reduce((sum, line) => sum + line.cartDiscount, 0)).toBe(cart.cartDiscount);
+    expect(cart.total).toBe(2);
+  });
+
   it("combines line and cart discounts", () => {
     const cart = computeCart([{ unitPrice: 1000, quantity: 1, discount: 100, taxRate: 0 }], 200);
     expect(cart.discountTotal).toBe(300);
@@ -101,6 +116,13 @@ describe("payments", () => {
   it("computes remaining balance due", () => {
     expect(remainingDue([{ method: "CASH", amount: 400 }], 1000)).toBe(600);
     expect(remainingDue([{ method: "CASH", amount: 1200 }], 1000)).toBe(0);
+  });
+
+  it("suggests exact and rounded cash tenders for the remaining balance", () => {
+    expect(suggestCashTenders(1234)).toEqual([1234, 1500, 2000]);
+    expect(suggestCashTenders(500)).toEqual([500, 1000]);
+    expect(suggestCashTenders(0)).toEqual([]);
+    expect(suggestCashTenders(-1)).toEqual([]);
   });
 });
 

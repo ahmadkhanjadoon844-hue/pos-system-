@@ -1,6 +1,6 @@
 import prisma from "./db";
 
-type ReferenceModel = "sale" | "purchase" | "return";
+type ReferenceModel = "sale" | "purchase" | "return" | "payment" | "transfer";
 
 /** Generate a unique, human-readable reference such as SALE-20260101-AB12C. */
 export async function generateReference(prefix: string, model: ReferenceModel): Promise<string> {
@@ -17,7 +17,11 @@ export async function generateReference(prefix: string, model: ReferenceModel): 
         ? await prisma.sale.findUnique({ where: { reference }, select: { id: true } })
         : model === "purchase"
           ? await prisma.purchase.findUnique({ where: { reference }, select: { id: true } })
-          : await prisma.return.findUnique({ where: { reference }, select: { id: true } });
+          : model === "return"
+            ? await prisma.return.findUnique({ where: { reference }, select: { id: true } })
+            : model === "payment"
+              ? await prisma.payment.findUnique({ where: { receiptReference: reference }, select: { id: true } })
+              : await prisma.stockTransfer.findUnique({ where: { reference }, select: { id: true } });
     if (!existing) return reference;
   }
 

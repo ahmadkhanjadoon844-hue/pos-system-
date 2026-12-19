@@ -23,22 +23,30 @@ model Branch {
   code      String   @unique
   address   String?
   phone     String?
+  logoUrl   String?
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  users            User[]
-  inventory        InventoryItem[]
-  stockMovements   StockMovement[]
-  sales            Sale[]
-  purchases        Purchase[]
-  expenses         Expense[]
-  returns          Return[]
+  users                User[]
+  inventory            InventoryItem[]
+  stockMovements       StockMovement[]
+  sales                Sale[]
+  purchases            Purchase[]
+  expenses             Expense[]
+  returns              Return[]
+  stockTransfersFrom   StockTransfer[]       @relation("StockTransferFrom")
+  stockTransfersTo     StockTransfer[]       @relation("StockTransferTo")
+  attendance           Attendance[]
+  shifts               Shift[]
+  reconciliation       CashReconciliation[]
+  batches              InventoryBatch[]
+  cashRegisterSessions CashRegisterSession[]
 }
 
 model Permission {
-  id          String @id @default(cuid())
-  key         String @unique
+  id          String  @id @default(cuid())
+  key         String  @unique
   module      String
   action      String
   description String?
@@ -79,17 +87,19 @@ model User {
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
-  roleId   String
-  role     Role    @relation(fields: [roleId], references: [id])
-  branchId String?
-  branch   Branch? @relation(fields: [branchId], references: [id])
+  roleId         String
+  role           Role    @relation(fields: [roleId], references: [id])
+  branchId       String?
+  branch         Branch? @relation(fields: [branchId], references: [id])
+  activeBranchId String?
 
-  sales          Sale[]
-  purchases      Purchase[]
-  stockMovements StockMovement[]
-  expenses       Expense[]
-  returns        Return[]
-  auditLogs      AuditLog[]
+  sales              Sale[]
+  orderStatusChanges OrderStatusHistory[]
+  purchases          Purchase[]
+  stockMovements     StockMovement[]
+  expenses           Expense[]
+  returns            Return[]
+  auditLogs          AuditLog[]
 }
 
 // ---------------------------------------------------------------------------
@@ -228,23 +238,23 @@ model Supplier {
 }
 
 model Purchase {
-  id         String   @id @default(cuid())
-  reference  String   @unique
+  id         String    @id @default(cuid())
+  reference  String    @unique
   supplierId String
-  supplier   Supplier @relation(fields: [supplierId], references: [id])
+  supplier   Supplier  @relation(fields: [supplierId], references: [id])
   branchId   String
-  branch     Branch   @relation(fields: [branchId], references: [id])
+  branch     Branch    @relation(fields: [branchId], references: [id])
   userId     String
-  user       User     @relation(fields: [userId], references: [id])
-  status     String   @default("DRAFT")
-  subtotal   Int      @default(0)
-  discount   Int      @default(0)
-  tax        Int      @default(0)
-  total      Int      @default(0)
+  user       User      @relation(fields: [userId], references: [id])
+  status     String    @default("DRAFT")
+  subtotal   Int       @default(0)
+  discount   Int       @default(0)
+  tax        Int       @default(0)
+  total      Int       @default(0)
   notes      String?
   receivedAt DateTime?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
 
   items PurchaseItem[]
 
@@ -284,48 +294,68 @@ model Customer {
 }
 
 model Sale {
-  id            String    @id @default(cuid())
-  reference     String    @unique
-  branchId      String
-  branch        Branch    @relation(fields: [branchId], references: [id])
-  userId        String
-  user          User      @relation(fields: [userId], references: [id])
-  customerId    String?
-  customer      Customer? @relation(fields: [customerId], references: [id])
-  status        String    @default("COMPLETED")
-  subtotal      Int       @default(0)
-  discountTotal Int       @default(0)
-  taxTotal      Int       @default(0)
-  total         Int       @default(0)
-  paidTotal     Int       @default(0)
-  changeDue     Int       @default(0)
-  notes         String?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  id                 String    @id @default(cuid())
+  reference          String    @unique
+  clientRequestId    String?   @unique
+  branchId           String
+  branch             Branch    @relation(fields: [branchId], references: [id])
+  userId             String
+  user               User      @relation(fields: [userId], references: [id])
+  customerId         String?
+  customer           Customer? @relation(fields: [customerId], references: [id])
+  status             String    @default("COMPLETED")
+  subtotal           Int       @default(0)
+  discountTotal      Int       @default(0)
+  taxTotal           Int       @default(0)
+  total              Int       @default(0)
+  paidTotal          Int       @default(0)
+  changeDue          Int       @default(0)
+  creditDueAt        DateTime?
+  fulfillmentStatus  String?
+  syncReviewRequired Boolean   @default(false)
+  notes              String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
 
-  items    SaleItem[]
-  payments Payment[]
-  returns  Return[]
+  items              SaleItem[]
+  payments           Payment[]
+  returns            Return[]
+  orderStatusHistory OrderStatusHistory[]
 
   @@index([branchId])
   @@index([createdAt])
   @@index([customerId])
+  @@index([fulfillmentStatus, createdAt])
+}
+
+model OrderStatusHistory {
+  id         String   @id @default(cuid())
+  saleId     String
+  sale       Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  fromStatus String?
+  toStatus   String
+  userId     String
+  user       User     @relation(fields: [userId], references: [id])
+  createdAt  DateTime @default(now())
+
+  @@index([saleId, createdAt])
 }
 
 model SaleItem {
-  id        String         @id @default(cuid())
-  saleId    String
-  sale      Sale           @relation(fields: [saleId], references: [id], onDelete: Cascade)
-  variantId String
-  variant   ProductVariant @relation(fields: [variantId], references: [id])
-  name      String
-  sku       String
-  quantity  Float
-  unitPrice Int
-  discount  Int            @default(0)
-  taxRate   Float          @default(0)
-  taxAmount Int            @default(0)
-  lineTotal Int
+  id             String         @id @default(cuid())
+  saleId         String
+  sale           Sale           @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  variantId      String
+  variant        ProductVariant @relation(fields: [variantId], references: [id])
+  name           String
+  sku            String
+  quantity       Float
+  unitPrice      Int
+  unitCostAtSale Int?
+  discount       Int            @default(0)
+  taxRate        Float          @default(0)
+  taxAmount      Int            @default(0)
+  lineTotal      Int
 
   returnItems ReturnItem[]
 
@@ -333,15 +363,21 @@ model SaleItem {
 }
 
 model Payment {
-  id        String   @id @default(cuid())
-  saleId    String
-  sale      Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
-  method    String
-  amount    Int
-  reference String?
-  createdAt DateTime @default(now())
+  id               String   @id @default(cuid())
+  saleId           String
+  sale             Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  method           String
+  amount           Int
+  reference        String?
+  type             String   @default("SALE")
+  clientRequestId  String?  @unique
+  collectedById    String?
+  receiptReference String?  @unique
+  balanceAfter     Int?
+  createdAt        DateTime @default(now())
 
   @@index([saleId])
+  @@index([type, createdAt])
 }
 
 // ---------------------------------------------------------------------------
@@ -349,19 +385,21 @@ model Payment {
 // ---------------------------------------------------------------------------
 
 model Return {
-  id           String   @id @default(cuid())
-  reference    String   @unique
-  saleId       String
-  sale         Sale     @relation(fields: [saleId], references: [id])
-  branchId     String
-  branch       Branch   @relation(fields: [branchId], references: [id])
-  userId       String
-  user         User     @relation(fields: [userId], references: [id])
-  reason       String?
-  total        Int
-  refundMethod String
-  status       String   @default("COMPLETED")
-  createdAt    DateTime @default(now())
+  id              String   @id @default(cuid())
+  reference       String   @unique
+  clientRequestId String?  @unique
+  saleId          String
+  sale            Sale     @relation(fields: [saleId], references: [id])
+  branchId        String
+  branch          Branch   @relation(fields: [branchId], references: [id])
+  userId          String
+  user            User     @relation(fields: [userId], references: [id])
+  reason          String?
+  total           Int
+  creditApplied   Int      @default(0)
+  refundMethod    String
+  status          String   @default("COMPLETED")
+  createdAt       DateTime @default(now())
 
   items ReturnItem[]
 
@@ -379,6 +417,7 @@ model ReturnItem {
   quantity   Float
   unitPrice  Int
   lineTotal  Int
+  taxAmount  Int            @default(0)
   restock    Boolean        @default(true)
 }
 
@@ -422,4 +461,159 @@ model AuditLog {
 
   @@index([entity])
   @@index([createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: Transfers, batches, workforce, reconciliation and licensing
+// ---------------------------------------------------------------------------
+
+model StockTransfer {
+  id              String   @id @default(cuid())
+  reference       String   @unique
+  clientRequestId String?  @unique
+  fromBranchId    String
+  fromBranch      Branch   @relation("StockTransferFrom", fields: [fromBranchId], references: [id])
+  toBranchId      String
+  toBranch        Branch   @relation("StockTransferTo", fields: [toBranchId], references: [id])
+  status          String   @default("COMPLETED")
+  note            String?
+  userId          String
+  createdAt       DateTime @default(now())
+
+  items StockTransferItem[]
+
+  @@index([fromBranchId])
+  @@index([toBranchId])
+  @@index([createdAt])
+}
+
+model StockTransferItem {
+  id         String        @id @default(cuid())
+  transferId String
+  transfer   StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  variantId  String
+  quantity   Float
+
+  @@index([transferId])
+  @@index([variantId])
+}
+
+model InventoryBatch {
+  id         String    @id @default(cuid())
+  branchId   String
+  branch     Branch    @relation(fields: [branchId], references: [id])
+  variantId  String
+  batchNo    String
+  quantity   Float
+  expiryDate DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@unique([branchId, variantId, batchNo])
+  @@index([expiryDate])
+}
+
+model Attendance {
+  id        String    @id @default(cuid())
+  userId    String
+  branchId  String
+  branch    Branch    @relation(fields: [branchId], references: [id])
+  clockIn   DateTime
+  clockOut  DateTime?
+  note      String?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, clockIn])
+  @@index([branchId, clockIn])
+}
+
+model Shift {
+  id        String   @id @default(cuid())
+  branchId  String
+  branch    Branch   @relation(fields: [branchId], references: [id])
+  userId    String
+  startsAt  DateTime
+  endsAt    DateTime
+  status    String   @default("SCHEDULED")
+  note      String?
+  createdAt DateTime @default(now())
+
+  @@index([branchId, startsAt])
+  @@index([userId, startsAt])
+}
+
+model CashReconciliation {
+  id           String   @id @default(cuid())
+  branchId     String
+  branch       Branch   @relation(fields: [branchId], references: [id])
+  userId       String
+  periodStart  DateTime
+  periodEnd    DateTime
+  expectedCash Int
+  countedCash  Int
+  difference   Int
+  note         String?
+  createdAt    DateTime @default(now())
+
+  @@index([branchId, periodStart])
+}
+
+model CashRegisterSession {
+  id              String    @id @default(cuid())
+  clientRequestId String?   @unique
+  branchId        String
+  branch          Branch    @relation(fields: [branchId], references: [id])
+  openedById      String
+  closedById      String?
+  openingCash     Int
+  closingCash     Int?
+  expectedCash    Int?
+  difference      Int?
+  status          String    @default("OPEN")
+  openedAt        DateTime  @default(now())
+  closedAt        DateTime?
+  note            String?
+
+  @@index([branchId, status, openedAt])
+}
+
+model LoginAttempt {
+  id          String   @id @default(cuid())
+  email       String
+  ip          String?
+  attemptedAt DateTime @default(now())
+
+  @@index([email, attemptedAt])
+  @@index([ip, attemptedAt])
+}
+
+model SupplierPayment {
+  id              String   @id @default(cuid())
+  supplierId      String
+  branchId        String
+  userId          String
+  purchaseId      String?
+  amount          Int
+  method          String
+  reference       String?
+  clientRequestId String?  @unique
+  createdAt       DateTime @default(now())
+
+  @@index([supplierId])
+  @@index([branchId])
+  @@index([purchaseId])
+}
+
+model Subscription {
+  id           String    @id @default(cuid())
+  businessName String
+  plan         String    @default("TRIAL")
+  status       String    @default("TRIAL")
+  trialEndsAt  DateTime?
+  expiresAt    DateTime?
+  licenseKey   String?   @unique
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([status, expiresAt])
 }

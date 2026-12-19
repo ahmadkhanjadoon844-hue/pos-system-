@@ -1,0 +1,1 @@
+ALTER TABLE "SaleItem" ADD COLUMN "unitCostAtSale" INTEGER;

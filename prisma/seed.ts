@@ -78,6 +78,18 @@ async function main() {
     });
   }
 
+  const existingSubscription = await prisma.subscription.findFirst();
+  if (!existingSubscription) {
+    await prisma.subscription.create({
+      data: {
+        businessName: "My POS Business",
+        plan: "TRIAL",
+        status: "TRIAL",
+        trialEndsAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+      },
+    });
+  }
+
   // 5. Initial admin user
   const adminRole = await prisma.role.findUniqueOrThrow({ where: { name: ROLE_ADMIN } });
   const passwordHash = await bcrypt.hash(adminPassword, 10);

@@ -7,6 +7,7 @@ export interface SessionUser {
   roleId: string;
   roleName: string;
   branchId: string | null;
+  activeBranchId?: string | null;
   permissions: string[];
 }
 
@@ -35,4 +36,5 @@ export interface CartItem {
   discount: number; // cents
   taxRate: number; // percent
   stock?: number;
+  offlinePriceToken?: string;
 }

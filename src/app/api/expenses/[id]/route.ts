@@ -1,11 +1,14 @@
 import prisma from "@/lib/db";
 import { expenseUpdateSchema } from "@/lib/validation";
-import { ApiError, handleError, ok, parseJson, requestMeta, withAuth } from "@/lib/api";
+import { ApiError, handleError, ok, parseJson, requestMeta, resolveBranchId, withAuth } from "@/lib/api";
 import { writeAuditLog } from "@/lib/audit";
 
 export const PATCH = withAuth("expenses.update", async (req, ctx) => {
   const input = await parseJson(req, expenseUpdateSchema);
-  const existing = await prisma.expense.findUnique({ where: { id: ctx.params.id } });
+  const branchId = resolveBranchId(ctx.user, req.nextUrl.searchParams.get("branchId"));
+  const existing = await prisma.expense.findFirst({
+    where: { id: ctx.params.id, ...(branchId ? { branchId } : {}) },
+  });
   if (!existing) throw new ApiError(404, "Expense not found");
 
   const expense = await prisma.expense.update({
@@ -34,7 +37,10 @@ export const PATCH = withAuth("expenses.update", async (req, ctx) => {
 
 export const DELETE = withAuth("expenses.delete", async (req, ctx) => {
   try {
-    const existing = await prisma.expense.findUnique({ where: { id: ctx.params.id } });
+    const branchId = resolveBranchId(ctx.user, req.nextUrl.searchParams.get("branchId"));
+    const existing = await prisma.expense.findFirst({
+      where: { id: ctx.params.id, ...(branchId ? { branchId } : {}) },
+    });
     if (!existing) throw new ApiError(404, "Expense not found");
     await prisma.expense.delete({ where: { id: ctx.params.id } });
     const meta = requestMeta(req);

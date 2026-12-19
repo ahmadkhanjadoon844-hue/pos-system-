@@ -4,6 +4,7 @@ import { use, useState } from "react";
 import Link from "next/link";
 import { api, ApiClientError } from "@/lib/client";
 import { useFetch } from "@/lib/hooks";
+import { createRequestId } from "@/lib/request-id";
 import { formatCents, toCents } from "@/lib/money";
 import { PAYMENT_METHODS } from "@/lib/constants";
 import { Badge, Button, Card, CardBody, CardHeader, ErrorState, Field, Input, LoadingState, Modal, PageHeader, Select } from "@/components/ui";
@@ -15,6 +16,7 @@ interface SaleDetail {
   id: string;
   reference: string;
   status: string;
+  syncReviewRequired: boolean;
   subtotal: number;
   discountTotal: number;
   taxTotal: number;
@@ -55,6 +57,7 @@ export default function SaleDetailPage({ params }: { params: Promise<{ id: strin
   const [refundMethod, setRefundMethod] = useState("CASH");
   const [reason, setReason] = useState("");
   const [returning, setReturning] = useState(false);
+  const [returnRequestId, setReturnRequestId] = useState<string | null>(null);
 
   if (loading) return <LoadingState />;
   if (error) return <ErrorState message={error} />;
@@ -87,13 +90,16 @@ export default function SaleDetailPage({ params }: { params: Promise<{ id: strin
       toast("Select at least one item quantity to return", "error");
       return;
     }
+    const clientRequestId = returnRequestId ?? createRequestId();
+    setReturnRequestId(clientRequestId);
     setReturning(true);
     try {
-      await api.post("/api/returns", { saleId: id, items, refundMethod, reason: reason || null });
+      await api.post("/api/returns", { clientRequestId, saleId: id, items, refundMethod, reason: reason || null });
       toast("Return processed", "success");
       setReturnOpen(false);
       setReturnQty({});
       setReason("");
+      setReturnRequestId(null);
       reload();
     } catch (err) {
       toast(err instanceof ApiClientError ? err.message : "Failed to process return", "error");
@@ -138,6 +144,9 @@ export default function SaleDetailPage({ params }: { params: Promise<{ id: strin
 
       <div className="flex flex-wrap items-center gap-3">
         <Badge tone={data.status === "COMPLETED" ? "green" : data.status === "HELD" ? "amber" : "purple"}>{data.status}</Badge>
+        {data.syncReviewRequired && (
+          <Badge tone="amber">Offline sale · review stock</Badge>
+        )}
         <span className="text-sm text-slate-500">Customer: {data.customer?.name ?? "Walk-in"}</span>
         <span className="text-sm text-slate-500">Cashier: {data.user.name}</span>
       </div>
@@ -274,7 +283,10 @@ export default function SaleDetailPage({ params }: { params: Promise<{ id: strin
                   <Input
                     className="w-24"
                     value={returnQty[item.id] ?? ""}
-                    onChange={(e) => setReturnQty((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                    onChange={(e) => {
+                      setReturnRequestId(null);
+                      setReturnQty((prev) => ({ ...prev, [item.id]: e.target.value }));
+                    }}
                     placeholder="0"
                     inputMode="decimal"
                     disabled={remaining <= 0}
@@ -284,12 +296,13 @@ export default function SaleDetailPage({ params }: { params: Promise<{ id: strin
             })}
           </div>
           <Field label="Refund method">
-            <Select value={refundMethod} onChange={(e) => setRefundMethod(e.target.value)}>
-              {PAYMENT_METHODS.map((method) => <option key={method} value={method}>{method}</option>)}
+            <Select value={refundMethod} onChange={(e) => { setReturnRequestId(null); setRefundMethod(e.target.value); }}>
+              <option value="CASH">CASH</option>
+              <option value="CARD">CARD</option>
             </Select>
           </Field>
           <Field label="Reason">
-            <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Optional reason" />
+            <Input value={reason} onChange={(e) => { setReturnRequestId(null); setReason(e.target.value); }} placeholder="Optional reason" />
           </Field>
         </div>
       </Modal>

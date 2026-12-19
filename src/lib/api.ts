@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { ZodError, type ZodType, type ZodTypeDef } from "zod";
+import { ZodError, type ZodType } from "zod";
 import { getSessionUser } from "./auth";
 import { hasPermission } from "./rbac";
+import prisma from "./db";
+import { subscriptionRestricted } from "./subscription";
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from "./constants";
 import type { SessionUser } from "@/types";
 
@@ -76,6 +78,34 @@ export function withAuth(permission: string | string[] | null, handler: Handler)
       if (!hasPermission(user.permissions, permission)) {
         throw new ApiError(403, "You do not have permission to perform this action");
       }
+      const path = req.nextUrl.pathname;
+      if (
+        path !== "/api/auth/me" &&
+        path !== "/api/subscription" &&
+        path !== "/api/backups"
+      ) {
+        let subscription = await prisma.subscription.findFirst({
+          orderBy: { createdAt: "asc" },
+          select: { id: true, status: true, trialEndsAt: true, expiresAt: true },
+        });
+        if (!subscription) {
+          subscription = await prisma.subscription.create({
+            data: {
+              businessName: "My POS Business",
+              plan: "TRIAL",
+              status: "TRIAL",
+              trialEndsAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+            },
+            select: { id: true, status: true, trialEndsAt: true, expiresAt: true },
+          });
+        }
+        const expiry = subscription?.status === "TRIAL"
+          ? subscription.trialEndsAt
+          : subscription?.expiresAt ?? null;
+        if (subscription && subscriptionRestricted(subscription.status, expiry)) {
+          throw new ApiError(402, "This POS subscription is expired or suspended");
+        }
+      }
       const ctx = routeCtx as { params?: Promise<Record<string, string>> } | undefined;
       const params = ctx?.params ? await ctx.params : {};
       return await handler(req, { user, params: params ?? {} });
@@ -88,7 +118,7 @@ export function withAuth(permission: string | string[] | null, handler: Handler)
 /** Parse and validate a JSON request body. */
 export async function parseJson<T>(
   req: NextRequest,
-  schema: ZodType<T, ZodTypeDef, unknown>,
+  schema: ZodType<T>,
 ): Promise<T> {
   let body: unknown;
   try {
@@ -133,8 +163,8 @@ export function requestMeta(req: NextRequest): { ip: string | null; userAgent: s
 }
 
 /**
- * Branch scoping: privileged users may target any branch; others are pinned to
- * their own branch. Prevents cross-branch access (IDOR) for scoped roles.
+ * Branch scoping: users without global branch access are limited to their
+ * assignment, even if a stale active-branch value remains on the user.
  */
 export function resolveBranchId(
   user: SessionUser,
@@ -142,8 +172,12 @@ export function resolveBranchId(
   globalPermission = "branches.update",
 ): string | null {
   const canCrossBranch = hasPermission(user.permissions, globalPermission);
-  if (canCrossBranch && requested) return requested;
-  if (user.branchId) return user.branchId;
-  if (canCrossBranch) return requested ?? null;
-  return null;
+  if (canCrossBranch) return requested ?? user.activeBranchId ?? user.branchId ?? null;
+  if (user.branchId) {
+    if (requested && requested !== user.branchId) {
+      throw new ApiError(403, "Requested branch is outside your allowed scope");
+    }
+    return user.branchId;
+  }
+  throw new ApiError(403, "Your user must be assigned to a branch to access this resource");
 }

@@ -1,11 +1,13 @@
 import prisma from "@/lib/db";
-import { ApiError, handleError, ok, withAuth } from "@/lib/api";
+import { ApiError, handleError, ok, resolveBranchId, withAuth } from "@/lib/api";
+import { outstandingCreditBalance } from "@/lib/credit";
 
 /** Structured receipt/invoice payload for printing. */
-export const GET = withAuth("sales.view", async (_req, ctx) => {
+export const GET = withAuth("sales.view", async (req, ctx) => {
   try {
-    const sale = await prisma.sale.findUnique({
-      where: { id: ctx.params.id },
+    const branchId = resolveBranchId(ctx.user, req.nextUrl.searchParams.get("branchId"));
+    const sale = await prisma.sale.findFirst({
+      where: { id: ctx.params.id, ...(branchId ? { branchId } : {}) },
       include: {
         customer: true,
         branch: true,
@@ -26,6 +28,7 @@ export const GET = withAuth("sales.view", async (_req, ctx) => {
         name: sale.branch.name,
         address: sale.branch.address,
         phone: sale.branch.phone,
+        logoUrl: sale.branch.logoUrl,
       },
       cashier: sale.user.name,
       customer: sale.customer
@@ -53,7 +56,15 @@ export const GET = withAuth("sales.view", async (_req, ctx) => {
         total: sale.total,
         paidTotal: sale.paidTotal,
         changeDue: sale.changeDue,
+        balanceDue: sale.creditDueAt
+          ? outstandingCreditBalance(
+              sale.total,
+              sale.paidTotal,
+              sale.returns.reduce((sum, item) => sum + item.total, 0),
+            )
+          : 0,
       },
+      creditDueAt: sale.creditDueAt,
       returns: sale.returns,
     });
   } catch (error) {

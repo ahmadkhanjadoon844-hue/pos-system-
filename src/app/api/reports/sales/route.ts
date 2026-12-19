@@ -10,24 +10,52 @@ export const GET = withAuth("reports.view", async (req: NextRequest, ctx) => {
   const groupBy = parseGroupBy(sp.get("groupBy"));
   const branchId = resolveBranchId(ctx.user, sp.get("branchId"), "branches.update");
 
-  const sales = await prisma.sale.findMany({
-    where: {
-      status: { in: [...REPORTABLE_SALE_STATUS] },
-      ...(branchId ? { branchId } : {}),
-      createdAt: { gte: from, lte: to },
-    },
-    select: { total: true, taxTotal: true, discountTotal: true, createdAt: true },
-    orderBy: { createdAt: "asc" },
-  });
+  const [sales, refunds] = await Promise.all([
+    prisma.sale.findMany({
+      where: {
+        status: { in: [...REPORTABLE_SALE_STATUS] },
+        ...(branchId ? { branchId } : {}),
+        createdAt: { gte: from, lte: to },
+      },
+      select: { total: true, taxTotal: true, discountTotal: true, createdAt: true },
+      orderBy: { createdAt: "asc" },
+    }),
+    prisma.return.findMany({
+      where: {
+        status: "COMPLETED",
+        ...(branchId ? { branchId } : {}),
+        createdAt: { gte: from, lte: to },
+      },
+      select: { total: true, creditApplied: true, createdAt: true },
+    }),
+  ]);
 
-  const map = new Map<string, { bucket: string; total: number; tax: number; discount: number; orders: number }>();
+  const map = new Map<string, {
+    bucket: string;
+    total: number;
+    refunds: number;
+    netTotal: number;
+    tax: number;
+    discount: number;
+    orders: number;
+    returns: number;
+  }>();
   for (const sale of sales) {
     const key = bucketKey(sale.createdAt, groupBy);
-    const entry = map.get(key) ?? { bucket: key, total: 0, tax: 0, discount: 0, orders: 0 };
+    const entry = map.get(key) ?? { bucket: key, total: 0, refunds: 0, netTotal: 0, tax: 0, discount: 0, orders: 0, returns: 0 };
     entry.total += sale.total;
+    entry.netTotal += sale.total;
     entry.tax += sale.taxTotal;
     entry.discount += sale.discountTotal;
     entry.orders += 1;
+    map.set(key, entry);
+  }
+  for (const refund of refunds) {
+    const key = bucketKey(refund.createdAt, groupBy);
+    const entry = map.get(key) ?? { bucket: key, total: 0, refunds: 0, netTotal: 0, tax: 0, discount: 0, orders: 0, returns: 0 };
+    entry.refunds += refund.total - refund.creditApplied;
+    entry.netTotal -= refund.total;
+    entry.returns += 1;
     map.set(key, entry);
   }
 
@@ -40,8 +68,14 @@ export const GET = withAuth("reports.view", async (req: NextRequest, ctx) => {
       acc.orders += 1;
       return acc;
     },
-    { total: 0, tax: 0, discount: 0, orders: 0 },
+    { total: 0, refunds: 0, netTotal: 0, tax: 0, discount: 0, orders: 0, returns: 0 },
   );
+  totals.netTotal = totals.total;
+  for (const refund of refunds) {
+    totals.refunds += refund.total - refund.creditApplied;
+    totals.netTotal -= refund.total;
+    totals.returns += 1;
+  }
   const averageOrder = totals.orders > 0 ? Math.round(totals.total / totals.orders) : 0;
 
   return ok({ range: { from, to }, groupBy, series, totals, averageOrder });

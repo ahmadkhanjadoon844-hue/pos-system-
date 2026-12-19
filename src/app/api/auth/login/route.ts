@@ -4,13 +4,29 @@ import { loginSchema } from "@/lib/validation";
 import { ApiError, handleError, ok, parseJson, requestMeta } from "@/lib/api";
 import { issueSession, setSessionCookie, toSessionUser, verifyPassword } from "@/lib/auth";
 import { writeAuditLog } from "@/lib/audit";
+import { loginAttemptRestricted } from "@/lib/phase3";
 
 export async function POST(req: NextRequest) {
   try {
     const { email, password } = await parseJson(req, loginSchema);
+    const meta = requestMeta(req);
+    const normalizedEmail = email.toLowerCase();
+    const cutoff = new Date(Date.now() - 15 * 60 * 1000);
+    const [emailAttempts, ipAttempts] = await Promise.all([
+      prisma.loginAttempt.count({ where: { email: normalizedEmail, attemptedAt: { gte: cutoff } } }),
+      meta.ip
+        ? prisma.loginAttempt.count({ where: { ip: meta.ip, attemptedAt: { gte: cutoff } } })
+        : Promise.resolve(0),
+    ]);
+    if (loginAttemptRestricted(emailAttempts, ipAttempts)) {
+      throw new ApiError(429, "Too many login attempts. Try again later.");
+    }
+    await prisma.loginAttempt.create({
+      data: { email: normalizedEmail, ip: meta.ip },
+    });
 
     const user = await prisma.user.findUnique({
-      where: { email: email.toLowerCase() },
+      where: { email: normalizedEmail },
       include: {
         role: { include: { permissions: { include: { permission: true } } } },
       },
@@ -30,7 +46,9 @@ export async function POST(req: NextRequest) {
     });
 
     const sessionUser = toSessionUser(user);
-    const meta = requestMeta(req);
+    await prisma.loginAttempt.deleteMany({
+      where: { OR: [{ email: normalizedEmail }, ...(meta.ip ? [{ ip: meta.ip }] : [])] },
+    });
     await writeAuditLog({
       userId: user.id,
       userEmail: user.email,

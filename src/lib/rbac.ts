@@ -49,6 +49,9 @@ export const PERMISSIONS: PermissionDef[] = [
   p("sales", "create", "Create sales"),
   p("sales", "refund", "Refund sales"),
 
+  p("orders", "view", "View and search orders"),
+  p("orders", "update", "Update order fulfillment statuses"),
+
   p("returns", "view", "View returns"),
   p("returns", "create", "Create returns"),
 
@@ -75,6 +78,14 @@ export const PERMISSIONS: PermissionDef[] = [
   p("roles", "delete", "Delete roles"),
 
   p("audit", "view", "View audit logs"),
+
+  p("attendance", "view", "View attendance"),
+  p("attendance", "manage", "Clock employees in and out"),
+  p("shifts", "view", "View shifts"),
+  p("shifts", "manage", "Manage employee shifts"),
+  p("backups", "manage", "Create and restore encrypted backups"),
+  p("subscription", "manage", "Manage subscription and licensing"),
+  p("cash.register", "manage", "Open and close cash registers"),
 ];
 
 export const ALL_PERMISSION_KEYS = PERMISSIONS.map((perm) => perm.key);
@@ -126,8 +137,11 @@ export const ROLE_PRESETS: RolePreset[] = [
       "customers.update",
       "sales.view",
       "sales.create",
+      "orders.view",
+      "orders.update",
       "returns.view",
       "returns.create",
+      "cash.register.manage",
     ],
   },
 ];
